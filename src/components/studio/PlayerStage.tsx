@@ -1,0 +1,1104 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Bold,
+  ChevronLeft,
+  ChevronRight,
+  FileAudio,
+  Film,
+  Hand,
+  Heading2,
+  ImagePlus,
+  Italic,
+  Maximize2,
+  Monitor,
+  MousePointerClick,
+  Move,
+  Play,
+  RotateCcw,
+  Save,
+  Smartphone,
+  Square,
+  SquarePlus,
+  StickyNote,
+  Tablet,
+  Trash2,
+  Type,
+  Underline,
+} from 'lucide-react';
+import { useStudioStore } from '../../store/useStudioStore';
+import { t } from '../../shared/locales';
+import { Scorm12Engine } from '../../core/runtime/scorm12/Scorm12Engine';
+import { Scorm2004Engine } from '../../core/runtime/scorm2004/Scorm2004Engine';
+import { SequencingEngine } from '../../core/sequencing/SequencingEngine';
+import { flattenScos } from '../../core/manifest/manifestParser';
+
+export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> = ({
+  visualMode = false,
+  hidden = false,
+}) => {
+  const {
+    language,
+    activeProject,
+    activeScoId,
+    setActiveScoId,
+    attemptId,
+    playerKey,
+    playerPlaying,
+    setPlayerPlaying,
+    reloadPlayer,
+    viewportSize,
+    setViewportSize,
+    setRuntimeValues,
+    appendRuntimeLog,
+    appendConsoleLog,
+    simulateCommitFailure,
+    simulateNetworkError,
+    startNewAttempt,
+    visualSelection,
+    visualFilePath,
+    visualDraft,
+    visualOriginalText,
+    visualInteractionMode,
+    currentSlideContext,
+    setVisualSelection,
+    updateVisualDraft,
+    setVisualInteractionMode,
+    setVisualOriginalText,
+    setCurrentSlideContext,
+    setActiveProjectPayload,
+    setRightTab,
+    setNotice,
+  } = useStudioStore();
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const imgUploadRef = useRef<HTMLInputElement | null>(null);
+  const audioUploadRef = useRef<HTMLInputElement | null>(null);
+  const videoUploadRef = useRef<HTMLInputElement | null>(null);
+  const engine12Ref = useRef<Scorm12Engine | null>(null);
+  const engine2004Ref = useRef<Scorm2004Engine | null>(null);
+  const [seqWarning, setSeqWarning] = useState<string | null>(null);
+  const [apiReady, setApiReady] = useState(false);
+  const [insertingSlideItem, setInsertingSlideItem] = useState(false);
+
+  const manifest = activeProject?.manifest ?? null;
+  const scos = useMemo(() => (manifest ? flattenScos(manifest.organizations) : []), [manifest]);
+  const currentSco = scos.find((s) => s.identifier === activeScoId) ?? scos[0] ?? null;
+
+  const seqEngine = useMemo(() => {
+    if (!manifest) return null;
+    return new SequencingEngine(manifest.organizations, manifest.defaultOrganization);
+  }, [manifest]);
+
+  const is2004 = activeProject?.project.scormVersion.startsWith('2004') ?? false;
+
+  // Mount live window.API & window.API_1484_11 synchronously on parent window
+  useEffect(() => {
+    if (!activeProject || !currentSco || !playerPlaying) return;
+    const projectId = activeProject.project.id;
+    const learner = activeProject.learners[0] ?? {
+      id: 'skypec-learner-01',
+      name: 'Nguyễn Văn An (Học viên thử)',
+      courseId: 'SKYPEC-E2026',
+      mode: 'normal' as const,
+      credit: 'credit' as const,
+    };
+
+    let active = true;
+    setApiReady(false);
+    const sessionId = `sess-${Date.now()}`;
+
+    const initEngines = async () => {
+      let initialValues: Record<string, string> = {};
+      try {
+        const res = await fetch(
+          `/api/projects/${projectId}/runtime?learnerId=${encodeURIComponent(learner.id)}&attemptId=${encodeURIComponent(
+            attemptId
+          )}&scoId=${encodeURIComponent(currentSco.identifier)}`
+        );
+        if (res.ok) {
+          const data = await res.json();
+          initialValues = data.values ?? {};
+        }
+      } catch {
+        // Fallback empty
+      }
+      if (!active) return;
+
+      const persistToBackend = async (snapshot: Record<string, string>, logEntry?: Parameters<typeof appendRuntimeLog>[0]) => {
+        setRuntimeValues(snapshot);
+        seqEngine?.updateActivityFromRuntime(currentSco.identifier, snapshot);
+        try {
+          await fetch(`/api/projects/${projectId}/runtime/commit`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              learnerId: learner.id,
+              attemptId,
+              scoId: currentSco.identifier,
+              values: snapshot,
+              logs: logEntry ? [logEntry] : [],
+            }),
+          });
+        } catch {
+          // Recorded in engine if network flag set
+        }
+      };
+
+      const eng12 = new Scorm12Engine({
+        scoId: currentSco.identifier,
+        sessionId,
+        studentId: learner.id,
+        studentName: learner.name,
+        lessonMode: learner.mode,
+        credit: learner.credit,
+        masteryScore: currentSco.masteryScore,
+        maxTimeAllowed: currentSco.maxTimeAllowed,
+        timeLimitAction: currentSco.timeLimitAction,
+        launchData: currentSco.dataFromLMS,
+        initialValues,
+        simulateCommitFailure,
+        simulateNetworkError,
+        onLog: (entry) => {
+          appendRuntimeLog(entry);
+          if (entry.method === 'LMSCommit' || entry.method === 'LMSFinish') {
+            persistToBackend(eng12.getSnapshot(), entry);
+          } else {
+            setRuntimeValues(eng12.getSnapshot());
+          }
+        },
+        onCommit: (snap) => persistToBackend(snap),
+      });
+
+      const eng2004 = new Scorm2004Engine({
+        scoId: currentSco.identifier,
+        sessionId,
+        learnerId: learner.id,
+        learnerName: learner.name,
+        mode: learner.mode,
+        credit: learner.credit,
+        scaledPassingScore: currentSco.sequencing?.minNormalizedMeasure,
+        completionThreshold: currentSco.completionThreshold,
+        maxTimeAllowed: currentSco.maxTimeAllowed,
+        timeLimitAction: currentSco.timeLimitAction,
+        launchData: currentSco.dataFromLMS,
+        initialValues,
+        simulateCommitFailure,
+        simulateNetworkError,
+        onLog: (entry) => {
+          appendRuntimeLog(entry);
+          if (entry.method === 'Commit' || entry.method === 'Terminate') {
+            persistToBackend(eng2004.getSnapshot(), entry);
+          } else {
+            setRuntimeValues(eng2004.getSnapshot());
+          }
+        },
+        onCommit: (snap) => persistToBackend(snap),
+        onNavRequest: (navReq) => {
+          if (!seqEngine) return;
+          if (navReq === 'continue' || navReq === 'previous') {
+            const decision = seqEngine.evaluateNavigation(currentSco.identifier, navReq);
+            if (decision.allowed && decision.targetScoId) {
+              setActiveScoId(decision.targetScoId);
+            } else {
+              setSeqWarning(decision.reason);
+            }
+          }
+        },
+      });
+
+      engine12Ref.current = eng12;
+      engine2004Ref.current = eng2004;
+
+      // Expose synchronous SCORM API objects on window for standard iframe discovery
+      (window as unknown as { API: unknown }).API = {
+        LMSInitialize: (p: string) => eng12.LMSInitialize(p),
+        LMSFinish: (p: string) => eng12.LMSFinish(p),
+        LMSGetValue: (e: string) => eng12.LMSGetValue(e),
+        LMSSetValue: (e: string, v: string) => eng12.LMSSetValue(e, v),
+        LMSCommit: (p: string) => eng12.LMSCommit(p),
+        LMSGetLastError: () => eng12.LMSGetLastError(),
+        LMSGetErrorString: (c: string) => eng12.LMSGetErrorString(c),
+        LMSGetDiagnostic: (c: string) => eng12.LMSGetDiagnostic(c),
+      };
+
+      (window as unknown as { API_1484_11: unknown }).API_1484_11 = {
+        Initialize: (p: string) => eng2004.Initialize(p),
+        Terminate: (p: string) => eng2004.Terminate(p),
+        GetValue: (e: string) => eng2004.GetValue(e),
+        SetValue: (e: string, v: string) => eng2004.SetValue(e, v),
+        Commit: (p: string) => eng2004.Commit(p),
+        GetLastError: () => eng2004.GetLastError(),
+        GetErrorString: (c: string) => eng2004.GetErrorString(c),
+        GetDiagnostic: (c: string) => eng2004.GetDiagnostic(c),
+      };
+
+      setRuntimeValues(is2004 ? eng2004.getSnapshot() : eng12.getSnapshot());
+      setApiReady(true);
+    };
+
+    initEngines();
+
+    return () => {
+      active = false;
+    };
+  }, [activeProject?.project.id, currentSco?.identifier, attemptId, playerKey, playerPlaying]);
+
+  useEffect(() => {
+    engine12Ref.current?.setSimulationFlags({ simulateCommitFailure, simulateNetworkError });
+    engine2004Ref.current?.setSimulationFlags({ simulateCommitFailure, simulateNetworkError });
+  }, [simulateCommitFailure, simulateNetworkError]);
+
+  // Listen for iframe console errors, slide context, Visual Editor selection, transform & slide nav fallback
+  useEffect(() => {
+    const handler = (ev: MessageEvent) => {
+      if (!iframeRef.current?.contentWindow || ev.source !== iframeRef.current.contentWindow) {
+        return;
+      }
+      if (ev.data?.type === 'SCORM_SANDBOX_CONSOLE') {
+        appendConsoleLog(ev.data.level || 'info', ev.data.message || '');
+      } else if (ev.data?.type === 'SCORM_SLIDE_CONTEXT' && ev.data.payload) {
+        setCurrentSlideContext(ev.data.payload);
+      } else if (ev.data?.type === 'SCORM_VISUAL_SELECT' && currentSco?.launchUrl) {
+        const cleanUrl = ev.data.payload?.filePath || currentSco.launchUrl.split('?')[0];
+        setVisualSelection(ev.data.payload, cleanUrl);
+        setRightTab('properties');
+      } else if (ev.data?.type === 'SCORM_VISUAL_TRANSFORM' && ev.data.payload) {
+        if (useStudioStore.getState().visualSelection?.selector !== ev.data.payload.selector) return;
+        updateVisualDraft({ ...ev.data.payload.styles, transformModified: true });
+      } else if (ev.data?.type === 'SCORM_VISUAL_NAV_RESULT') {
+        if (!ev.data.handled) {
+          if (scos.length > 1) {
+            handleSeqNav(ev.data.direction === 'prev' ? 'previous' : 'continue');
+          } else {
+            setNotice({
+              type: 'info',
+              text: 'Không tìm thấy nút chuyển slide tiếp theo trên màn hình hiện tại. Bạn có thể bật "Chuyển slide" để tự nhấn mục lục hoặc nút trong bài.',
+            });
+          }
+        }
+      } else if (ev.data?.type === 'SCORM_STUDIO_BUTTON_NAV') {
+        if (scos.length > 1) {
+          handleSeqNav(ev.data.direction === 'prev' ? 'previous' : 'continue');
+        }
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, [currentSco?.launchUrl, currentSco?.identifier, scos.length]);
+
+  // Pause sandbox media when hidden, and resync slide context when returning to Visual Editor
+  useEffect(() => {
+    if (!iframeRef.current) return;
+    if (!hidden) {
+      iframeRef.current.contentWindow?.postMessage({ type: 'SCORM_SLIDE_CONTEXT_REQUEST' }, '*');
+      iframeRef.current.contentWindow?.postMessage({ type: 'SCORM_VISUAL_SYNC_OVERLAY' }, '*');
+      return;
+    }
+    try {
+      const media = iframeRef.current.contentDocument?.querySelectorAll('audio, video');
+      media?.forEach((m) => {
+        if (typeof (m as HTMLMediaElement).pause === 'function') {
+          (m as HTMLMediaElement).pause();
+        }
+      });
+    } catch {
+      // Ignore cross-origin edge cases
+    }
+  }, [hidden]);
+
+  // Sync interactive visual mode (select vs transform vs navigate) to iframe without reloading
+  useEffect(() => {
+    if (!visualMode || !iframeRef.current?.contentWindow) return;
+    iframeRef.current.contentWindow.postMessage(
+      { type: 'SCORM_VISUAL_SET_MODE', mode: visualInteractionMode },
+      '*'
+    );
+  }, [visualMode, visualInteractionMode]);
+
+  // Live preview visual formatting/text/transform/buttonAction edits inside the Visual Editor iframe
+  useEffect(() => {
+    if (!visualMode || !visualDraft || !iframeRef.current?.contentWindow) return;
+    iframeRef.current.contentWindow.postMessage(
+      {
+        type: 'SCORM_VISUAL_PREVIEW',
+        payload: {
+          selector: visualSelection?.selector,
+          textContent: visualDraft.textModified ? visualDraft.textContent : undefined,
+          ...(visualDraft.actionModified ? { buttonAction: visualDraft.buttonAction } : {}),
+          styles: { ...visualDraft.changedStyles },
+        },
+      },
+      '*'
+    );
+  }, [visualMode, visualDraft, visualSelection?.selector]);
+
+  if (!activeProject) return null;
+  const proj = activeProject.project;
+
+  const launchHref = currentSco?.launchUrl
+    ? `/scorm-sandbox/${proj.id}/${currentSco.launchUrl.split('?')[0]}?${
+        visualMode ? 'visualMode=1' : 'play=1'
+      }&k=${playerKey}`
+    : null;
+
+  const frameWidthClass =
+    viewportSize === 'mobile'
+      ? 'w-[390px] h-[680px]'
+      : viewportSize === 'tablet'
+      ? 'w-[768px] h-[640px]'
+      : 'w-full h-full';
+
+  const handleSeqNav = (dir: 'previous' | 'continue') => {
+    if (!seqEngine || !currentSco) return;
+    const dec = seqEngine.evaluateNavigation(currentSco.identifier, dir);
+    if (dec.warnings.length > 0) {
+      setNotice({ type: 'info', text: dec.warnings.join(' ') });
+    }
+    if (dec.allowed && dec.targetScoId) {
+      setSeqWarning(null);
+      setActiveScoId(dec.targetScoId);
+    } else {
+      setSeqWarning(dec.reason);
+    }
+  };
+
+  const targetHtmlFile =
+    currentSlideContext?.filePath || visualFilePath || currentSco?.launchUrl?.split('?')[0] || 'index.html';
+
+  const containerSel = currentSlideContext?.containerSelector || 'main';
+  const anchorSelector =
+    visualSelection &&
+    visualSelection.selector &&
+    visualSelection.selector !== containerSel &&
+    !['body', 'html', '#lesson-content', '#slide-card', '#welcome', '#welcome .welcome-card'].includes(
+      visualSelection.selector
+    )
+      ? visualSelection.selector
+      : undefined;
+
+  const insertSlideElement = async (kind: 'text' | 'heading' | 'callout' | 'button' | 'rectangle' | 'ellipse' | 'line') => {
+    const defaults: Record<
+      typeof kind,
+      {
+        textContent: string;
+        styles: Record<string, string>;
+        buttonAction?: {
+          type: 'popup';
+          popupTitle: string;
+          popupMessage: string;
+        };
+      }
+    > = {
+      rectangle: { textContent: '', styles: { width: '160px', height: '90px', backgroundColor: '#006C99', position: 'relative', boxSizing: 'border-box', display: 'block' } },
+      ellipse: { textContent: '', styles: { width: '120px', height: '120px', borderRadius: '50%', backgroundColor: '#EECD2B', position: 'relative', boxSizing: 'border-box', display: 'block' } },
+      line: { textContent: '', styles: { width: '180px', height: '4px', backgroundColor: '#173549', position: 'relative', display: 'block' } },
+      text: {
+        textContent: 'Đoạn nội dung bổ sung — nhấp để chỉnh sửa hoặc kéo di chuyển.',
+        styles: {
+          color: '#173549',
+          fontSize: '16px',
+          lineHeight: '1.6',
+          margin: '12px 0',
+          position: 'relative',
+        },
+      },
+      heading: {
+        textContent: 'Tiêu đề mục mới',
+        styles: {
+          color: '#006C99',
+          fontSize: '22px',
+          fontWeight: '700',
+          margin: '14px 0 8px 0',
+          position: 'relative',
+        },
+      },
+      callout: {
+        textContent: 'Ghi nhớ SKYPEC: Nhấp để chỉnh sửa nội dung lưu ý quan trọng.',
+        styles: {
+          backgroundColor: '#F2F6F7',
+          color: '#173549',
+          borderLeft: '4px solid #006C99',
+          padding: '12px 16px',
+          borderRadius: '6px',
+          margin: '12px 0',
+          position: 'relative',
+        },
+      },
+      button: {
+        textContent: 'Nút tương tác mới',
+        buttonAction: {
+          type: 'popup',
+          popupTitle: 'Thông tin tương tác',
+          popupMessage: 'Nhập nội dung phản hồi hoặc đổi loại hành động ở mục "Hành động khi nhấp nút" bên phải.',
+        },
+        styles: {
+          backgroundColor: '#006C99',
+          color: '#FFFFFF',
+          padding: '10px 18px',
+          borderRadius: '6px',
+          border: 'none',
+          fontWeight: '600',
+          cursor: 'pointer',
+          margin: '10px 0',
+          position: 'relative',
+        },
+      },
+    };
+    setInsertingSlideItem(true);
+    try {
+      if (visualInteractionMode === 'navigate') {
+        setVisualInteractionMode('select');
+      }
+      const cfg = defaults[kind];
+      const itemId = `ins-${Date.now().toString(36)}`;
+      const res = await fetch(`/api/projects/${proj.id}/visual-patch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filePath: targetHtmlFile,
+          slideKey: currentSlideContext?.slideKey,
+          patch: {
+            selector: containerSel,
+            action: 'insert',
+            insertSpec: {
+              id: itemId,
+              kind,
+              textContent: cfg.textContent,
+              afterSelector: anchorSelector,
+              ...(cfg.buttonAction ? { buttonAction: cfg.buttonAction } : {}),
+              styles: cfg.styles,
+            },
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.applied) {
+        throw new Error(data.reason || data.error || 'Không chèn được phần tử lên slide.');
+      }
+      setActiveProjectPayload(data.payload);
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          type: 'SCORM_VISUAL_INSERT_PREVIEW',
+          item: data.insertedItem || {
+            id: itemId,
+            kind,
+            textContent: cfg.textContent,
+            afterSelector: anchorSelector,
+            ...(cfg.buttonAction ? { buttonAction: cfg.buttonAction } : {}),
+            styles: cfg.styles,
+          },
+        },
+        '*'
+      );
+      setNotice({
+        type: 'success',
+        text:
+          kind === 'button'
+            ? 'Đã thêm Nút tương tác mới. Hãy chọn hành động khi nhấp nút ở bảng Thuộc tính bên phải rồi bấm Lưu thay đổi.'
+            : 'Đã thêm phần tử mới vào slide hiện tại và tự động cuộn tới vị trí vừa chèn.',
+      });
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      setInsertingSlideItem(false);
+    }
+  };
+
+  const uploadMediaToCurrentSlide = async (kind: 'image' | 'audio' | 'video', file: File) => {
+    setInsertingSlideItem(true);
+    try {
+      if (visualInteractionMode === 'navigate') {
+        setVisualInteractionMode('select');
+      }
+      const form = new FormData();
+      form.append('mode', 'insert');
+      form.append('kind', kind);
+      form.append('filePath', targetHtmlFile);
+      if (currentSlideContext?.slideKey) form.append('slideKey', currentSlideContext.slideKey);
+      if (currentSlideContext?.containerSelector) form.append('containerSelector', currentSlideContext.containerSelector);
+      if (anchorSelector) form.append('afterSelector', anchorSelector);
+      form.append('label', file.name);
+      form.append('file', file);
+
+      const res = await fetch(`/api/projects/${proj.id}/slide-media/upload`, {
+        method: 'POST',
+        body: form,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Không tải lên được tệp lên slide.');
+      }
+      setActiveProjectPayload(data.payload);
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          type: 'SCORM_VISUAL_INSERT_PREVIEW',
+          item: data.item,
+        },
+        '*'
+      );
+      setNotice({
+        type: 'success',
+        text: `Đã tải ${file.name} lên slide hiện tại và khai báo vào manifest.`,
+      });
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      setInsertingSlideItem(false);
+    }
+  };
+
+  const runQuickDomAction = async (action: 'moveUp' | 'moveDown' | 'delete') => {
+    if (!visualSelection || !visualFilePath) return;
+    const res = await fetch(`/api/projects/${proj.id}/visual-patch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filePath: visualFilePath,
+        slideKey: currentSlideContext?.slideKey,
+        patch: {
+          selector: visualSelection.selector,
+          action,
+        },
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data.applied) {
+      setActiveProjectPayload(data.payload);
+      iframeRef.current?.contentWindow?.postMessage({ type: 'SCORM_VISUAL_DOM_ACTION', action }, '*');
+      if (action === 'delete') setVisualSelection(null);
+      setNotice({
+        type: 'success',
+        text:
+          action === 'delete'
+            ? 'Đã xóa phần tử khỏi slide hiện tại.'
+            : action === 'moveUp'
+            ? 'Đã đưa phần tử lên trước.'
+            : 'Đã đưa phần tử xuống sau.',
+      });
+    } else {
+      setNotice({ type: 'error', text: data.reason || 'Không thể thực hiện thao tác trên phần tử này.' });
+    }
+  };
+
+  return (
+    <div
+      ref={stageRef}
+      aria-hidden={hidden || undefined}
+      className={
+        hidden
+          ? 'fixed -left-[99999px] top-0 w-[1024px] h-[768px] invisible pointer-events-none'
+          : 'flex flex-col h-full bg-[var(--skypec-surface)]'
+      }
+    >
+      {/* Player / Visual Toolbar */}
+      <div className="px-3 py-2 bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-1.5">
+          {!visualMode && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlayerPlaying(true);
+                  reloadPlayer();
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>{t(language, 'play')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={reloadPlayer}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{t(language, 'reload')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlayerPlaying(false)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+              >
+                <Square className="w-3.5 h-3.5" />
+                <span>{t(language, 'stop')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => startNewAttempt(proj.id)}
+                className="px-2.5 py-1 rounded bg-[#EECD2B] text-[#173549] font-semibold hover:bg-[#DFBE1D] cursor-pointer"
+              >
+                {t(language, 'newAttempt')}
+              </button>
+            </>
+          )}
+
+          {visualMode && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="flex items-center gap-0.5 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]"
+                role="group"
+                aria-label="Chế độ tương tác trực quan"
+              >
+                <button
+                  type="button"
+                  aria-pressed={visualInteractionMode === 'select'}
+                  onClick={() => setVisualInteractionMode('select')}
+                  title="Nhấp vào phần tử trên slide để chọn & chỉnh sửa"
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    visualInteractionMode === 'select'
+                      ? 'bg-[#006C99] text-white'
+                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                  }`}
+                >
+                  <MousePointerClick className="w-3.5 h-3.5 shrink-0" />
+                  <span>Chọn sửa</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={visualInteractionMode === 'transform'}
+                  onClick={() => setVisualInteractionMode('transform')}
+                  title="Kéo thả trực tiếp để di chuyển vị trí và kéo góc để chỉnh kích thước phần tử"
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    visualInteractionMode === 'transform'
+                      ? 'bg-[#006C99] text-white'
+                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                  }`}
+                >
+                  <Move className="w-3.5 h-3.5 shrink-0" />
+                  <span>Di chuyển / Cỡ</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={visualInteractionMode === 'navigate'}
+                  onClick={() => setVisualInteractionMode('navigate')}
+                  title="Tạm tắt chọn sửa để bấm nút, mở mục lục hoặc làm bài trực tiếp trong slide"
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    visualInteractionMode === 'navigate'
+                      ? 'bg-[#EECD2B] text-[#173549] font-semibold'
+                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                  }`}
+                >
+                  <Hand className="w-3.5 h-3.5 shrink-0" />
+                  <span>Chuyển slide</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVisualSelection(null);
+                    iframeRef.current?.contentWindow?.postMessage(
+                      { type: 'SCORM_VISUAL_NAV_SLIDE', direction: 'prev' },
+                      '*'
+                    );
+                  }}
+                  title="Chuyển về slide trước"
+                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] whitespace-nowrap hover:bg-black/5 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                  <span>Slide trước</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVisualSelection(null);
+                    iframeRef.current?.contentWindow?.postMessage(
+                      { type: 'SCORM_VISUAL_NAV_SLIDE', direction: 'next' },
+                      '*'
+                    );
+                  }}
+                  title="Chuyển sang slide tiếp theo"
+                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-medium text-[#006C99] whitespace-nowrap hover:bg-[#006C99]/10 cursor-pointer"
+                >
+                  <span>Slide tiếp</span>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]">
+                <button
+                  type="button"
+                  disabled={!visualDraft}
+                  title="In đậm (Bold)"
+                  aria-label="In đậm"
+                  aria-pressed={visualDraft?.fontWeight === '700'}
+                  onClick={() =>
+                    updateVisualDraft({
+                      fontWeight: visualDraft?.fontWeight === '700' ? 'normal' : '700',
+                    })
+                  }
+                  className={`p-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    visualDraft?.fontWeight === '700'
+                      ? 'bg-[#006C99] text-white'
+                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                  }`}
+                >
+                  <Bold className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!visualDraft}
+                  title="In nghiêng (Italic)"
+                  aria-label="In nghiêng"
+                  aria-pressed={visualDraft?.fontStyle === 'italic'}
+                  onClick={() =>
+                    updateVisualDraft({
+                      fontStyle: visualDraft?.fontStyle === 'italic' ? 'normal' : 'italic',
+                    })
+                  }
+                  className={`p-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    visualDraft?.fontStyle === 'italic'
+                      ? 'bg-[#006C99] text-white'
+                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                  }`}
+                >
+                  <Italic className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!visualDraft}
+                  title="Gạch chân (Underline)"
+                  aria-label="Gạch chân"
+                  aria-pressed={visualDraft?.textDecoration === 'underline'}
+                  onClick={() =>
+                    updateVisualDraft({
+                      textDecoration: visualDraft?.textDecoration === 'underline' ? 'none' : 'underline',
+                    })
+                  }
+                  className={`p-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    visualDraft?.textDecoration === 'underline'
+                      ? 'bg-[#006C99] text-white'
+                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                  }`}
+                >
+                  <Underline className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {visualSelection && visualDraft && visualFilePath ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await fetch(`/api/projects/${proj.id}/visual-patch`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        filePath: visualFilePath,
+                        originalText: visualOriginalText,
+                        slideKey: currentSlideContext?.slideKey,
+                        patch: {
+                          selector: visualSelection.selector,
+                          action: 'update',
+                          textContent: visualDraft.textModified ? visualDraft.textContent : undefined,
+                          ...(visualDraft.actionModified ? { buttonAction: visualDraft.buttonAction } : {}),
+                          styles: { ...visualDraft.changedStyles },
+                        },
+                      }),
+                    });
+                    const data = await res.json();
+                    if (res.ok && data.applied) {
+                      setActiveProjectPayload(data.payload);
+                      setVisualOriginalText(visualDraft.textContent);
+                      setNotice({
+                        type: 'success',
+                        text:
+                          data.sourceType === 'dynamic-data'
+                            ? `Đã lưu nội dung chữ vào dữ liệu bài giảng (${(data.updatedFiles || []).join(', ')})`
+                            : data.sourceType === 'slide-overrides'
+                            ? `Đã lưu bố cục & định dạng cho slide ${currentSlideContext?.slideKey || ''}`
+                            : `Đã lưu thay đổi trực quan vào ${visualFilePath}`,
+                      });
+                    } else {
+                      setNotice({
+                        type: 'error',
+                        text: data.reason || 'Không ánh xạ được selector để lưu trực tiếp.',
+                      });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Lưu</span>
+                </button>
+              ) : (
+                <span className="font-medium text-[#006C99] truncate max-w-[260px]" title={currentSlideContext?.slideTitle || ''}>
+                  {currentSlideContext
+                    ? `Slide: ${currentSlideContext.slideTitle} (${currentSlideContext.mediaItems.length} media)`
+                    : 'Nhấp phần tử để sửa · Hoặc chọn "Chuyển slide"'}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* SCO Selector & Viewport Sizes */}
+        <div className="flex items-center gap-2">
+          {scos.length > 0 && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="SCO trước"
+                onClick={() => handleSeqNav('previous')}
+                className="p-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <select
+                aria-label="Chọn SCO"
+                value={currentSco?.identifier ?? ''}
+                onChange={(e) => setActiveScoId(e.target.value)}
+                className="px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] max-w-[200px]"
+              >
+                {scos.map((s) => (
+                  <option key={s.identifier} value={s.identifier}>
+                    {s.title}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                aria-label="SCO tiếp theo"
+                onClick={() => handleSeqNav('continue')}
+                className="p-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center gap-0.5 border border-[var(--skypec-border)] rounded p-0.5">
+            <button
+              type="button"
+              aria-label={t(language, 'desktop')}
+              onClick={() => setViewportSize('desktop')}
+              className={`p-1 rounded cursor-pointer ${viewportSize === 'desktop' ? 'bg-[#006C99] text-white' : ''}`}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={t(language, 'tablet')}
+              onClick={() => setViewportSize('tablet')}
+              className={`p-1 rounded cursor-pointer ${viewportSize === 'tablet' ? 'bg-[#006C99] text-white' : ''}`}
+            >
+              <Tablet className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={t(language, 'mobile')}
+              onClick={() => setViewportSize('mobile')}
+              className={`p-1 rounded cursor-pointer ${viewportSize === 'mobile' ? 'bg-[#006C99] text-white' : ''}`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            aria-label="Toàn màn hình"
+            onClick={() => stageRef.current?.requestFullscreen?.()}
+            className="p-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {visualMode && (
+        <div className="px-3 py-1.5 bg-[var(--skypec-surface)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="font-semibold text-[var(--skypec-ink-muted)] mr-1">Chèn vào slide:</span>
+            <button
+              type="button"
+              disabled={insertingSlideItem}
+              onClick={() => insertSlideElement('text')}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
+            >
+              <Type className="w-3 h-3 text-[#006C99]" />
+              <span>+ Văn bản</span>
+            </button>
+            <button
+              type="button"
+              disabled={insertingSlideItem}
+              onClick={() => insertSlideElement('heading')}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
+            >
+              <Heading2 className="w-3 h-3 text-[#006C99]" />
+              <span>+ Tiêu đề</span>
+            </button>
+            <button
+              type="button"
+              disabled={insertingSlideItem}
+              onClick={() => insertSlideElement('callout')}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
+            >
+              <StickyNote className="w-3 h-3 text-[#006C99]" />
+              <span>+ Ghi nhớ</span>
+            </button>
+            <button
+              type="button"
+              disabled={insertingSlideItem}
+              onClick={() => insertSlideElement('button')}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
+            >
+              <SquarePlus className="w-3 h-3 text-[#006C99]" />
+              <span>+ Nút</span>
+            </button>
+
+            <select aria-label="Chèn hình khối" value="" disabled={insertingSlideItem} onChange={e => { const kind = e.target.value; if (kind === 'rectangle' || kind === 'ellipse' || kind === 'line') void insertSlideElement(kind); }} className="border rounded px-2 py-1">
+              <option value="">+ Hình khối</option><option value="rectangle">Hình chữ nhật</option><option value="ellipse">Hình tròn / ellipse</option><option value="line">Đường thẳng</option>
+            </select>
+            <span className="mx-1 h-4 w-px bg-[var(--skypec-border)]" aria-hidden="true" />
+
+            <button
+              type="button"
+              disabled={insertingSlideItem}
+              onClick={() => imgUploadRef.current?.click()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
+            >
+              <ImagePlus className="w-3 h-3" />
+              <span>+ Ảnh lên slide</span>
+            </button>
+            <button
+              type="button"
+              disabled={insertingSlideItem}
+              onClick={() => audioUploadRef.current?.click()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
+            >
+              <FileAudio className="w-3 h-3" />
+              <span>+ Voice lên slide</span>
+            </button>
+            <button
+              type="button"
+              disabled={insertingSlideItem}
+              onClick={() => videoUploadRef.current?.click()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
+            >
+              <Film className="w-3 h-3" />
+              <span>+ Video lên slide</span>
+            </button>
+
+            <input
+              ref={imgUploadRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) uploadMediaToCurrentSlide('image', f);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={audioUploadRef}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) uploadMediaToCurrentSlide('audio', f);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={videoUploadRef}
+              type="file"
+              accept="video/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) uploadMediaToCurrentSlide('video', f);
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          {visualSelection && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                title="Đưa lên trước"
+                onClick={() => runQuickDomAction('moveUp')}
+                className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+              >
+                <ArrowUp className="w-3 h-3" />
+                <span>Lên</span>
+              </button>
+              <button
+                type="button"
+                title="Đưa xuống sau"
+                onClick={() => runQuickDomAction('moveDown')}
+                className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+              >
+                <ArrowDown className="w-3 h-3" />
+                <span>Xuống</span>
+              </button>
+              <button
+                type="button"
+                title="Xóa phần tử khỏi slide"
+                onClick={() => runQuickDomAction('delete')}
+                className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[#B91C1C]/40 text-[#B91C1C] hover:bg-[#FEE2E2] cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Xóa</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {seqWarning && (
+        <div className="px-4 py-1.5 bg-[#FEF3C7] text-[#92400E] text-xs border-b border-[#F59E0B]">
+          Sequencing: {seqWarning}
+        </div>
+      )}
+
+      {/* Isolated Sandbox Iframe Viewport */}
+      <div className="flex-1 overflow-auto p-3 flex items-center justify-center bg-[#E8EEF1] dark:bg-[#0B151D]">
+        {!playerPlaying && !visualMode ? (
+          <div className="text-center space-y-2 text-sm text-[var(--skypec-ink-muted)]">
+            <p>Trình chạy thử đã dừng.</p>
+            <button
+              type="button"
+              onClick={() => setPlayerPlaying(true)}
+              className="px-4 py-2 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
+            >
+              Khởi chạy lại SCO
+            </button>
+          </div>
+        ) : launchHref && !apiReady ? (
+          <div className="text-sm text-[var(--skypec-ink-muted)]">
+            Đang khởi tạo cầu nối SCORM API...
+          </div>
+        ) : launchHref ? (
+          <iframe
+            ref={iframeRef}
+            data-visual-sandbox={visualMode ? '1' : '0'}
+            key={`${playerKey}-${visualMode ? 'v' : 'p'}-${currentSco?.identifier}`}
+            title={`SCORM Sandbox - ${currentSco?.title}`}
+            src={launchHref}
+            onLoad={() => {
+              if (visualMode && iframeRef.current?.contentWindow) {
+                iframeRef.current.contentWindow.postMessage(
+                  { type: 'SCORM_VISUAL_SET_MODE', mode: visualInteractionMode },
+                  '*'
+                );
+              }
+              iframeRef.current?.contentWindow?.postMessage({ type: 'SCORM_SLIDE_CONTEXT_REQUEST' }, '*');
+            }}
+            sandbox="allow-scripts allow-same-origin allow-forms"
+            className={`${frameWidthClass} bg-white border border-[var(--skypec-border)] rounded shadow-sm transition-all`}
+          />
+        ) : (
+          <div className="text-sm text-[var(--skypec-ink-muted)]">
+            Không tìm thấy Launch URL hợp lệ trong imsmanifest.xml. Vui lòng kiểm tra Manifest Editor.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

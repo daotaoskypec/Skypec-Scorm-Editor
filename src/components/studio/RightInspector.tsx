@@ -1,0 +1,1212 @@
+import React, { useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Bold,
+  Eye,
+  EyeOff,
+  FileAudio,
+  Film,
+  History,
+  ImagePlus,
+  Italic,
+  Layers,
+  MousePointerClick,
+  Play,
+  RotateCcw,
+  Save,
+  Sliders,
+  Sparkles,
+  Terminal,
+  Underline,
+  Upload,
+} from 'lucide-react';
+import { useStudioStore } from '../../store/useStudioStore';
+import { ButtonActionType } from '../../shared/types';
+import { t } from '../../shared/locales';
+import { flattenScos } from '../../core/manifest/manifestParser';
+
+function postToVisualSandbox(message: unknown) {
+  const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
+  frame?.contentWindow?.postMessage(message, '*');
+}
+
+export const RightInspector: React.FC = () => {
+  const {
+    language,
+    activeProject,
+    activeScoId,
+    rightTab,
+    setRightTab,
+    setCenterTab,
+    visualSelection,
+    visualFilePath,
+    visualDraft,
+    visualOriginalText,
+    currentSlideContext,
+    setVisualSelection,
+    updateVisualDraft,
+    setVisualOriginalText,
+    setActiveProjectPayload,
+    reloadPlayer,
+    runtimeValues,
+    simulateCommitFailure,
+    simulateNetworkError,
+    setSimulationFlags,
+    startNewAttempt,
+    setNotice,
+  } = useStudioStore();
+
+  const patchBusy = useRef(false);
+  const [snapLabel, setSnapLabel] = useState('');
+  const [aiTask, setAiTask] = useState<'proofread' | 'rewrite' | 'quiz' | 'explain_code' | 'explain_validation' | 'translate'>('proofread');
+  const [aiInput, setAiInput] = useState('');
+  const [aiConsent, setAiConsent] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiOutput, setAiOutput] = useState('');
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+
+  const voiceUpRef = useRef<HTMLInputElement | null>(null);
+  const imageUpRef = useRef<HTMLInputElement | null>(null);
+  const videoUpRef = useRef<HTMLInputElement | null>(null);
+
+  if (!activeProject) return null;
+  const proj = activeProject.project;
+  const is2004 = proj.scormVersion.startsWith('2004');
+  const scos = activeProject.manifest ? flattenScos(activeProject.manifest.organizations) : [];
+  const fallbackHtmlPath = (
+    currentSlideContext?.filePath ||
+    visualFilePath ||
+    scos.find((s) => s.identifier === activeScoId)?.launchUrl ||
+    scos[0]?.launchUrl ||
+    'index.html'
+  ).split('?')[0];
+
+  const applyVisualPatch = async (action: 'update' | 'duplicate' | 'delete' | 'moveUp' | 'moveDown' = 'update') => {
+    if (!visualSelection || !visualFilePath || patchBusy.current) return;
+    patchBusy.current = true;
+    try {
+    const res = await fetch(`/api/projects/${proj.id}/visual-patch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filePath: visualFilePath,
+        originalText: visualOriginalText,
+        slideKey: currentSlideContext?.slideKey,
+        patch: {
+          selector: visualSelection.selector,
+          action,
+          textContent: action === 'update' && visualDraft?.textModified ? visualDraft.textContent : undefined,
+          buttonAction: action === 'update' && visualDraft?.actionModified ? visualDraft.buttonAction : undefined,
+          styles:
+            action === 'update' && visualDraft
+              ? { ...visualDraft.changedStyles }
+              : undefined,
+        },
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data.applied) {
+      setActiveProjectPayload(data.payload);
+      if (action === 'update' && visualDraft) {
+        setVisualOriginalText(visualDraft.textContent);
+      } else if (action === 'moveUp' || action === 'moveDown' || action === 'delete') {
+        postToVisualSandbox({ type: 'SCORM_VISUAL_DOM_ACTION', action });
+        if (action === 'delete') setVisualSelection(null);
+      } else {
+        reloadPlayer();
+      }
+      setNotice({
+        type: 'success',
+        text:
+          data.sourceType === 'dynamic-data'
+            ? `Đã lưu nội dung chữ vào dữ liệu bài giảng (${(data.updatedFiles || []).join(', ')})`
+            : data.sourceType === 'slide-overrides'
+            ? `Đã lưu thay đổi cho slide hiện tại.`
+            : `Đã lưu thay đổi trực quan vào ${visualFilePath}`,
+      });
+    } else {
+      setNotice({
+        type: 'error',
+        text: data.reason || 'Không ánh xạ được selector để lưu trực tiếp. Hãy sửa trong Mã nguồn.',
+      });
+    }
+    } catch(e) { setNotice({type:"error",text:(e as Error).message}); } finally { patchBusy.current=false; }
+  };
+
+  const handleSlideMediaReplace = async (targetRelPath: string, file: File) => {
+    setUploadingMedia(true);
+    try {
+      const form = new FormData();
+      form.append('mode', 'replace');
+      form.append('targetRelPath', targetRelPath);
+      form.append('file', file);
+      const res = await fetch(`/api/projects/${proj.id}/slide-media/upload`, { method: 'POST', body: form });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi thay thế tệp trên slide');
+      setActiveProjectPayload(data.payload);
+      postToVisualSandbox({ type: 'SCORM_VISUAL_MEDIA_REFRESH', rawSrc: targetRelPath });
+      setNotice({ type: 'success', text: `Đã thay thế tệp ${targetRelPath} trên slide hiện tại.` });
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleSlideMediaUploadInsert = async (kind: 'image' | 'audio' | 'video', file: File) => {
+    setUploadingMedia(true);
+    try {
+      const form = new FormData();
+      form.append('mode', 'insert');
+      form.append('kind', kind);
+      form.append('filePath', fallbackHtmlPath);
+      if (currentSlideContext?.slideKey) form.append('slideKey', currentSlideContext.slideKey);
+      if (currentSlideContext?.containerSelector) form.append('containerSelector', currentSlideContext.containerSelector);
+      form.append('label', file.name);
+      form.append('file', file);
+      const res = await fetch(`/api/projects/${proj.id}/slide-media/upload`, { method: 'POST', body: form });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi tải lên slide');
+      setActiveProjectPayload(data.payload);
+      postToVisualSandbox({ type: 'SCORM_VISUAL_INSERT_PREVIEW', item: data.item });
+      setNotice({ type: 'success', text: `Đã tải ${file.name} lên slide hiện tại.` });
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const createSnapshot = async () => {
+    const res = await fetch(`/api/projects/${proj.id}/versions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: snapLabel.trim() || 'Bản chụp thủ công' }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setActiveProjectPayload({ ...activeProject, versions: data.versions });
+      setSnapLabel('');
+      setNotice({ type: 'success', text: 'Đã tạo bản chụp phiên bản mới.' });
+    }
+  };
+
+  const deleteSnapshot = async (versionId: string) => {
+    if (!window.confirm('Xóa bản chụp này? Không thể hoàn tác.')) return;
+    try { const res = await fetch(`/api/projects/${proj.id}/versions/${versionId}`,{method:'DELETE'}); const data=await res.json(); if(!res.ok)throw new Error(data.error); setActiveProjectPayload({...activeProject,versions:data.versions}); setNotice({type:'success',text:'Đã xóa bản chụp.'}); } catch(e){setNotice({type:'error',text:(e as Error).message});}
+  };
+  const restoreSnapshot = async (versionId: string) => {
+    if (!window.confirm('Khôi phục sẽ thay thế nội dung hiện tại. Bạn đã lưu bản chụp cần thiết chưa?')) return;
+    const res = await fetch(`/api/projects/${proj.id}/versions/${versionId}/restore`, { method: 'POST' });
+    const data = await res.json();
+    if (res.ok) {
+      setActiveProjectPayload(data);
+      reloadPlayer();
+      setNotice({ type: 'success', text: 'Đã khôi phục toàn bộ dự án từ bản chụp đã chọn.' });
+    }
+  };
+
+  const runAiAssist = async () => {
+    if (!aiConsent) {
+      setNotice({ type: 'error', text: 'Vui lòng xác nhận phạm vi dữ liệu gửi tới Trợ lý AI trước khi chạy.' });
+      return;
+    }
+    if (!aiInput.trim()) return;
+    setAiLoading(true);
+    setAiOutput('');
+    try {
+      const res = await fetch('/api/ai/assist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          task: aiTask,
+          content: aiInput,
+          language,
+          context: `Khóa học: ${proj.courseTitle} (${proj.scormVersion})`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi AI Assistant');
+      setAiOutput(data.result);
+    } catch (e) {
+      setAiOutput((e as Error).message);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const slideMediaItems = currentSlideContext?.mediaItems ?? [];
+  const slideVoiceItems = slideMediaItems.filter((m) => m.kind === 'audio');
+  const slideVisualMedia = slideMediaItems.filter((m) => m.kind !== 'audio');
+
+  return (
+    <aside className="w-[300px] shrink-0 border-l border-[var(--skypec-border)] bg-[var(--skypec-surface)] flex flex-col min-h-0">
+      <div className="grid grid-cols-5 border-b border-[var(--skypec-border)] bg-[var(--skypec-canvas)]">
+        {[
+          { id: 'simulator' as const, icon: Terminal, label: 'LMS Sim' },
+          { id: 'properties' as const, icon: Sliders, label: 'Thuộc tính' },
+          { id: 'slide_media' as const, icon: FileAudio, label: 'Media' },
+          { id: 'versions' as const, icon: History, label: 'Phiên bản' },
+          { id: 'ai' as const, icon: Sparkles, label: 'Trợ lý AI' },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = rightTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setRightTab(tab.id)}
+              className={`py-2.5 flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium border-b-2 cursor-pointer whitespace-nowrap ${
+                active
+                  ? 'border-[#006C99] text-[#006C99] bg-[#E6F2F7]/50 font-semibold'
+                  : 'border-transparent text-[var(--skypec-ink-muted)]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
+        {rightTab === 'simulator' && (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-semibold text-sm">{t(language, 'lmsSimulator')}</h3>
+              <button
+                type="button"
+                onClick={() => startNewAttempt(proj.id)}
+                className="px-2 py-1 rounded bg-[#EECD2B] text-[#173549] font-semibold cursor-pointer"
+              >
+                {t(language, 'newAttempt')}
+              </button>
+            </div>
+
+            <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-2">
+              <div className="font-semibold text-[#006C99]">
+                Học viên thử: {activeProject.learners[0]?.name ?? 'Nguyễn Văn An'}
+              </div>
+              <dl className="space-y-1.5 font-mono text-[11px]">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[var(--skypec-ink-muted)]">Trạng thái:</dt>
+                  <dd className="font-semibold">
+                    {is2004
+                      ? `${runtimeValues['cmi.completion_status'] ?? 'unknown'} / ${
+                          runtimeValues['cmi.success_status'] ?? 'unknown'
+                        }`
+                      : runtimeValues['cmi.core.lesson_status'] ?? 'not attempted'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[var(--skypec-ink-muted)]">Điểm (raw/scaled):</dt>
+                  <dd className="tabular-nums">
+                    {is2004
+                      ? `${runtimeValues['cmi.score.raw'] || '-'} (${runtimeValues['cmi.score.scaled'] || '-'})`
+                      : runtimeValues['cmi.core.score.raw'] || '-'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[var(--skypec-ink-muted)]">Bookmark:</dt>
+                  <dd className="truncate max-w-[140px]">
+                    {(is2004 ? runtimeValues['cmi.location'] : runtimeValues['cmi.core.lesson_location']) || '-'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[var(--skypec-ink-muted)]">Tổng thời gian:</dt>
+                  <dd className="tabular-nums">
+                    {(is2004 ? runtimeValues['cmi.total_time'] : runtimeValues['cmi.core.total_time']) || '-'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[var(--skypec-ink-muted)]">Entry mode:</dt>
+                  <dd>{(is2004 ? runtimeValues['cmi.entry'] : runtimeValues['cmi.core.entry']) || 'ab-initio'}</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-1">
+              <div className="font-semibold">suspend_data</div>
+              <pre className="text-[11px] font-mono whitespace-pre-wrap break-all text-[var(--skypec-ink-muted)] max-h-24 overflow-y-auto">
+                {runtimeValues['cmi.suspend_data'] || '(Trống)'}
+              </pre>
+            </div>
+
+            <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-2">
+              <div className="font-semibold">Kịch bản mô phỏng lỗi</div>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={simulateCommitFailure}
+                  onChange={(e) => setSimulationFlags({ commitFail: e.target.checked })}
+                />
+                <span>{t(language, 'simulateCommitErr')}</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={simulateNetworkError}
+                  onChange={(e) => setSimulationFlags({ netErr: e.target.checked })}
+                />
+                <span>{t(language, 'simulateOffline')}</span>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {rightTab === 'properties' && (
+          <div className="space-y-3">
+            <h3 className="font-display font-semibold text-sm">Thuộc tính &amp; Bố cục phần tử</h3>
+            {visualSelection && visualDraft ? (
+              <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-2.5">
+                <div className="font-mono text-[11px] text-[#006C99] font-semibold break-all">
+                  &lt;{visualSelection.tagName}&gt; · {visualSelection.selector}
+                </div>
+                <div className="text-[11px] text-[var(--skypec-ink-muted)]">
+                  Mức hỗ trợ: <strong>{visualSelection.capability}</strong>
+                </div>
+
+                <div>
+                  <label className="block font-medium mb-1">Nội dung chữ</label>
+                  <textarea
+                    rows={2}
+                    value={visualDraft.textContent}
+                    onChange={(e) => updateVisualDraft({ textContent: e.target.value })}
+                    style={{
+                      fontWeight: visualDraft.fontWeight,
+                      fontStyle: visualDraft.fontStyle,
+                      textDecoration: visualDraft.textDecoration,
+                    }}
+                    className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                  />
+                </div>
+
+                {(visualSelection.tagName === 'button' ||
+                  visualSelection.tagName === 'a' ||
+                  visualSelection.attributes?.role === 'button' ||
+                  Boolean(visualSelection.attributes?.['data-studio-action'])) && (
+                  <div className="p-2.5 rounded border border-[#B8D8E6] bg-[#E6F2F7]/60 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#006C99]">
+                        <MousePointerClick className="w-3.5 h-3.5 shrink-0" />
+                        <span>Hành động khi nhấp nút</span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={visualDraft.buttonAction.type === 'none'}
+                        onClick={() =>
+                          postToVisualSandbox({
+                            type: 'SCORM_VISUAL_TEST_BUTTON',
+                            buttonAction: visualDraft.buttonAction,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EECD2B] text-[#173549] font-semibold text-[11px] hover:bg-[#DFBE1D] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>Thử nút ngay</span>
+                      </button>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Loại hành động</label>
+                      <select
+                        aria-label="Loại hành động nút"
+                        value={visualDraft.buttonAction.type}
+                        onChange={(e) => {
+                          const nextType = e.target.value as ButtonActionType;
+                          updateVisualDraft({
+                            actionModified: true,
+                            buttonAction: {
+                              ...visualDraft.buttonAction,
+                              type: nextType,
+                              ...(nextType === 'popup' && !visualDraft.buttonAction.popupTitle
+                                ? { popupTitle: 'Thông tin bổ sung' }
+                                : {}),
+                              ...(nextType === 'popup' && !visualDraft.buttonAction.popupMessage
+                                ? { popupMessage: 'Nội dung phản hồi khi học viên nhấp nút này.' }
+                                : {}),
+                            },
+                          });
+                        }}
+                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                      >
+                        <option value="none">Không gán hành động (chỉ hiển thị)</option>
+                        <option value="popup">Hiện hộp thoại thông báo / Ghi chú</option>
+                        <option value="next_slide">Chuyển tới slide tiếp theo</option>
+                        <option value="prev_slide">Quay lại slide trước</option>
+                        <option value="open_url">Mở liên kết / Tài liệu (URL hoặc tệp)</option>
+                        <option value="scorm_complete">Đánh dấu hoàn thành (SCORM LMS)</option>
+                      </select>
+                    </div>
+
+                    {visualDraft.buttonAction.type === 'popup' && (
+                      <div className="space-y-1.5">
+                        <div>
+                          <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                            Tiêu đề hộp thoại
+                          </label>
+                          <input
+                            aria-label="Tiêu đề hộp thoại"
+                            value={visualDraft.buttonAction.popupTitle ?? ''}
+                            onChange={(e) =>
+                              updateVisualDraft({
+                                actionModified: true,
+                                buttonAction: { ...visualDraft.buttonAction, popupTitle: e.target.value },
+                              })
+                            }
+                            placeholder="Thông tin bổ sung"
+                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                            Nội dung hiển thị khi bấm
+                          </label>
+                          <textarea
+                            rows={2}
+                            aria-label="Nội dung hộp thoại"
+                            value={visualDraft.buttonAction.popupMessage ?? ''}
+                            onChange={(e) =>
+                              updateVisualDraft({
+                                actionModified: true,
+                                buttonAction: { ...visualDraft.buttonAction, popupMessage: e.target.value },
+                              })
+                            }
+                            placeholder="Nhập nội dung giải thích hoặc lưu ý..."
+                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {visualDraft.buttonAction.type === 'open_url' && (
+                      <div className="space-y-1.5">
+                        <div>
+                          <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                            Đường dẫn URL hoặc tệp trong gói
+                          </label>
+                          <input
+                            aria-label="Đường dẫn liên kết"
+                            value={visualDraft.buttonAction.url ?? ''}
+                            onChange={(e) =>
+                              updateVisualDraft({
+                                actionModified: true,
+                                buttonAction: { ...visualDraft.buttonAction, url: e.target.value },
+                              })
+                            }
+                            placeholder="https://... hoặc assets/tai-lieu.pdf"
+                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                          />
+                        </div>
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                          <input
+                            type="checkbox"
+                            checked={visualDraft.buttonAction.openInNewTab !== false}
+                            onChange={(e) =>
+                              updateVisualDraft({
+                                actionModified: true,
+                                buttonAction: { ...visualDraft.buttonAction, openInNewTab: e.target.checked },
+                              })
+                            }
+                          />
+                          <span>Mở trong tab mới</span>
+                        </label>
+                      </div>
+                    )}
+
+                    {visualDraft.buttonAction.type === 'scorm_complete' && (
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div>
+                            <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                              Trạng thái LMS
+                            </label>
+                            <select
+                              aria-label="Trạng thái LMS"
+                              value={visualDraft.buttonAction.completionStatus || 'completed'}
+                              onChange={(e) =>
+                                updateVisualDraft({
+                                  actionModified: true,
+                                  buttonAction: {
+                                    ...visualDraft.buttonAction,
+                                    completionStatus: e.target.value as 'completed' | 'passed',
+                                  },
+                                })
+                              }
+                              className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                            >
+                              <option value="completed">completed (Hoàn thành)</option>
+                              <option value="passed">passed (Đạt)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                              Điểm (0–100, tùy chọn)
+                            </label>
+                            <input
+                              aria-label="Điểm số SCORM"
+                              value={visualDraft.buttonAction.scoreRaw ?? ''}
+                              onChange={(e) =>
+                                updateVisualDraft({
+                                  actionModified: true,
+                                  buttonAction: { ...visualDraft.buttonAction, scoreRaw: e.target.value },
+                                })
+                              }
+                              placeholder="100"
+                              className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                            Thông báo khi ghi nhận
+                          </label>
+                          <input
+                            aria-label="Thông báo hoàn thành"
+                            value={visualDraft.buttonAction.popupMessage ?? ''}
+                            onChange={(e) =>
+                              updateVisualDraft({
+                                actionModified: true,
+                                buttonAction: { ...visualDraft.buttonAction, popupMessage: e.target.value },
+                              })
+                            }
+                            placeholder="Đã ghi nhận hoàn thành bài học!"
+                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <p className="text-[10px] text-[var(--skypec-ink-muted)] leading-snug">
+                      Bấm <strong>Lưu thay đổi</strong> bên dưới để lưu. Nút sẽ tự chạy ở chế độ <strong>Chuyển slide</strong>, tab <strong>Chạy thử</strong> và khi xuất gói SCORM.
+                    </p>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-medium mb-1">Định dạng chữ</label>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="In đậm"
+                      aria-pressed={visualDraft.fontWeight === '700'}
+                      onClick={() =>
+                        updateVisualDraft({
+                          fontWeight: visualDraft.fontWeight === '700' ? 'normal' : '700',
+                        })
+                      }
+                      className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                        visualDraft.fontWeight === '700'
+                          ? 'bg-[#006C99] text-white border-[#006C99]'
+                          : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
+                      }`}
+                    >
+                      <Bold className="w-3 h-3 shrink-0" />
+                      <span>Đậm</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="In nghiêng"
+                      aria-pressed={visualDraft.fontStyle === 'italic'}
+                      onClick={() =>
+                        updateVisualDraft({
+                          fontStyle: visualDraft.fontStyle === 'italic' ? 'normal' : 'italic',
+                        })
+                      }
+                      className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[11px] italic whitespace-nowrap cursor-pointer transition-colors ${
+                        visualDraft.fontStyle === 'italic'
+                          ? 'bg-[#006C99] text-white border-[#006C99]'
+                          : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
+                      }`}
+                    >
+                      <Italic className="w-3 h-3 shrink-0" />
+                      <span>Nghiêng</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Gạch chân"
+                      aria-pressed={visualDraft.textDecoration === 'underline'}
+                      onClick={() =>
+                        updateVisualDraft({
+                          textDecoration: visualDraft.textDecoration === 'underline' ? 'none' : 'underline',
+                        })
+                      }
+                      className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[11px] underline whitespace-nowrap cursor-pointer transition-colors ${
+                        visualDraft.textDecoration === 'underline'
+                          ? 'bg-[#006C99] text-white border-[#006C99]'
+                          : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
+                      }`}
+                    >
+                      <Underline className="w-3 h-3 shrink-0" />
+                      <span>Gạch chân</span>
+                    </button>
+                  </div>
+                </div>
+
+                <label className="block text-xs">Phông chữ
+                  <select value={visualDraft.fontFamily} onChange={e => updateVisualDraft({fontFamily:e.target.value})} className="w-full border rounded p-1">
+                    <option value={visualDraft.fontFamily}>{visualDraft.fontFamily}</option>
+                    {['Arial','Tahoma','Verdana','Times New Roman','Georgia','Calibri'].filter(f => f !== visualDraft.fontFamily).map(f => <option key={f} value={f}>{f}</option>)}
+                  </select>
+                </label>
+                {/* Position & Size Controls */}
+                <div className="pt-1 border-t border-[var(--skypec-border)] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-[#006C99]">Vị trí &amp; Kích thước</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateVisualDraft({
+                          position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
+                          left: '0px',
+                          top: '0px',
+                          transformModified: true,
+                        })
+                      }
+                      className="text-[11px] text-[#006C99] hover:underline cursor-pointer"
+                    >
+                      Đặt lại vị trí
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">X (Trái)</label>
+                      <input
+                        aria-label="Vị trí X"
+                        value={visualDraft.left}
+                        onChange={(e) =>
+                          updateVisualDraft({
+                            position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
+                            left: e.target.value,
+                            transformModified: true,
+                          })
+                        }
+                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Y (Trên)</label>
+                      <input
+                        aria-label="Vị trí Y"
+                        value={visualDraft.top}
+                        onChange={(e) =>
+                          updateVisualDraft({
+                            position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
+                            top: e.target.value,
+                            transformModified: true,
+                          })
+                        }
+                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Rộng (Width)</label>
+                      <input
+                        aria-label="Chiều rộng"
+                        value={visualDraft.width}
+                        onChange={(e) => updateVisualDraft({ width: e.target.value, transformModified: true })}
+                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Cao (Height)</label>
+                      <input
+                        aria-label="Chiều cao"
+                        value={visualDraft.height}
+                        onChange={(e) => updateVisualDraft({ height: e.target.value, transformModified: true })}
+                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Bo góc</label>
+                      <input
+                        aria-label="Bo góc"
+                        value={visualDraft.borderRadius}
+                        onChange={(e) => updateVisualDraft({ borderRadius: e.target.value, transformModified: true })}
+                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Đệm (Padding)</label>
+                      <input
+                        aria-label="Khoảng đệm"
+                        value={visualDraft.padding}
+                        onChange={(e) => updateVisualDraft({ padding: e.target.value, transformModified: true })}
+                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <details className="border rounded p-2 space-y-2" open>
+                    <summary className="font-semibold cursor-pointer">Định dạng nâng cao</summary>
+                    <label className="block text-xs">Độ mờ: {Math.round(Number(visualDraft.opacity)*100)}%
+                      <input className="w-full" type="range" min="0" max="1" step="0.05" value={visualDraft.opacity} onChange={e=>updateVisualDraft({opacity:e.target.value})}/>
+                    </label>
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <label>Giãn chữ<select className="w-full border rounded p-1" value={visualDraft.letterSpacing} onChange={e=>updateVisualDraft({letterSpacing:e.target.value})}>{Array.from(new Set([visualDraft.letterSpacing,'normal','-1px','0px','1px','2px','4px'])).map(v=><option key={v}>{v}</option>)}</select></label>
+                      <label>Giãn dòng<select className="w-full border rounded p-1" value={visualDraft.lineHeight} onChange={e=>updateVisualDraft({lineHeight:e.target.value})}>{Array.from(new Set([visualDraft.lineHeight,'normal','1','1.2','1.5','2'])).map(v=><option key={v}>{v}</option>)}</select></label>
+                      <label>Kiểu viền<select className="w-full border rounded p-1" value={visualDraft.borderStyle} onChange={e=>updateVisualDraft({borderStyle:e.target.value})}>{Array.from(new Set([visualDraft.borderStyle,'none','solid','dashed','dotted'])).map(v=><option key={v}>{v}</option>)}</select></label>
+                      <label>Độ dày viền<select className="w-full border rounded p-1" value={visualDraft.borderWidth} onChange={e=>updateVisualDraft({borderWidth:e.target.value})}>{Array.from(new Set([visualDraft.borderWidth,'0px','1px','2px','3px','5px'])).map(v=><option key={v}>{v}</option>)}</select></label>
+                      <label>Màu viền<input className="w-full border rounded" type="color" value={/^#[0-9a-f]{6}$/i.test(visualDraft.borderColor)?visualDraft.borderColor:'#000000'} onChange={e=>updateVisualDraft({borderColor:e.target.value})}/></label>
+                      <label>Đổ bóng<select className="w-full border rounded p-1" value={visualDraft.boxShadow} onChange={e=>updateVisualDraft({boxShadow:e.target.value})}>{Array.from(new Set([visualDraft.boxShadow,'none','0 2px 6px rgba(0,0,0,.2)','0 6px 16px rgba(0,0,0,.3)'])).map(v=><option key={v}>{v}</option>)}</select></label>
+                    </div>
+                  </details>
+                  <div className="flex flex-wrap gap-1 text-xs">
+                    {[-10,-1,1,10].map(delta=><React.Fragment key={delta}>{(['left','top'] as const).map(axis=><button key={axis} type="button" disabled={!['absolute','relative','fixed'].includes(visualDraft.position) || !/^-?\d+(?:\.\d+)?px$/.test(visualDraft[axis])} onClick={()=>updateVisualDraft({[axis]:`${parseFloat(visualDraft[axis])+delta}px`,transformModified:true})} className="border rounded px-2 py-1">{axis==='left'?'X':'Y'} {delta>0?'+':''}{delta}px</button>)}</React.Fragment>)}
+                    <button type="button" onClick={()=>{const w=parseFloat(visualDraft.width);if(Number.isFinite(w)&&visualDraft.width.endsWith('px'))updateVisualDraft({height:visualDraft.width,transformModified:true});}} className="border rounded px-2 py-1">Vuông hóa</button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => applyVisualPatch('moveUp')}
+                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                      <span>Lên</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyVisualPatch('moveDown')}
+                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                      <span>Xuống</span>
+                    </button>
+                    <button
+                      type="button"
+                      title="Đưa lên lớp trên (Z+)"
+                      onClick={() => {
+                        const nextZ = String((parseInt(visualDraft.zIndex || '1', 10) || 1) + 1);
+                        updateVisualDraft({
+                          position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
+                          zIndex: nextZ,
+                          transformModified: true,
+                        });
+                      }}
+                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer"
+                    >
+                      <Layers className="w-3 h-3" />
+                      <span>Z+</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateVisualDraft({
+                          display: visualDraft.display === 'none' ? 'block' : 'none',
+                          transformModified: true,
+                        })
+                      }
+                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer"
+                    >
+                      {visualDraft.display === 'none' ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                      <span>{visualDraft.display === 'none' ? 'Hiện' : 'Ẩn'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-medium mb-1">Màu chữ</label>
+                    <input
+                      type="color"
+                      value={visualDraft.color}
+                      onChange={(e) => updateVisualDraft({ color: e.target.value, colorModified: true })}
+                      className="w-full h-8 rounded border border-[var(--skypec-border)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Màu nền</label>
+                    <input
+                      type="color"
+                      value={visualDraft.backgroundColor}
+                      onChange={(e) => updateVisualDraft({ backgroundColor: e.target.value, bgModified: true })}
+                      className="w-full h-8 rounded border border-[var(--skypec-border)]"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-medium mb-1">Cỡ chữ</label>
+                    <input
+                      value={visualDraft.fontSize}
+                      onChange={(e) => updateVisualDraft({ fontSize: e.target.value })}
+                      className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Căn lề</label>
+                    <select
+                      value={visualDraft.textAlign}
+                      onChange={(e) => updateVisualDraft({ textAlign: e.target.value })}
+                      className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                    >
+                      <option value="left">Trái</option>
+                      <option value="center">Giữa</option>
+                      <option value="right">Phải</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => applyVisualPatch('update')}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Lưu thay đổi</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyVisualPatch('duplicate')}
+                    className="px-2.5 py-1.5 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+                  >
+                    Nhân bản
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyVisualPatch('delete')}
+                    className="px-2.5 py-1.5 rounded border border-[#B91C1C]/40 text-[#B91C1C] cursor-pointer"
+                  >
+                    Xóa
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] text-[var(--skypec-ink-muted)] space-y-1.5">
+                <p>
+                  Ở chế độ <strong>Chọn sửa</strong> hoặc <strong>Di chuyển / Cỡ</strong>, nhấp vào phần tử trên slide để
+                  chỉnh sửa hoặc kéo thả vị trí.
+                </p>
+                <p>
+                  Để qua slide tiếp theo: bấm <strong>Slide tiếp</strong> trên thanh công cụ hoặc chọn chế độ{' '}
+                  <strong>Chuyển slide</strong>.
+                </p>
+              </div>
+            )}
+
+            {activeProject.vendor && (
+              <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-2">
+                <div className="font-semibold">Phân tích công cụ xuất bản</div>
+                <div>
+                  {activeProject.vendor.vendor} ({Math.round(activeProject.vendor.confidence * 100)}%)
+                </div>
+                <ul className="space-y-1.5 pt-1">
+                  {activeProject.vendor.objectCapabilities.map((c) => (
+                    <li key={c.target} className="border-t border-[var(--skypec-border)] pt-1">
+                      <span className="font-semibold">{c.target}:</span> {c.capability} —{' '}
+                      <span className="text-[var(--skypec-ink-muted)]">{c.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {rightTab === 'slide_media' && (
+          <div className="space-y-3">
+            <div>
+              <h3 className="font-display font-semibold text-sm">Media &amp; Voice trên slide này</h3>
+              <p className="text-[11px] text-[var(--skypec-ink-muted)] mt-0.5">
+                Chỉ hiển thị các mục đang xuất hiện trong slide đang mở; không hiển thị tài nguyên của các slide khác.
+              </p>
+            </div>
+
+            {!currentSlideContext ? (
+              <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-2 text-[var(--skypec-ink-muted)]">
+                <p>Hãy mở tab <strong>Trực quan</strong> hoặc <strong>Chạy thử</strong> để nhận diện media của slide đang hiển thị.</p>
+                <button
+                  type="button"
+                  onClick={() => setCenterTab('visual')}
+                  className="px-3 py-1.5 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
+                >
+                  Mở Trực quan
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="p-2.5 rounded border border-[#B8D8E6] bg-[#E6F2F7]/50 space-y-0.5">
+                  <div className="font-semibold text-[#006C99] truncate" title={currentSlideContext.slideTitle}>
+                    {currentSlideContext.slideTitle}
+                  </div>
+                  <div className="font-mono text-[10px] text-[var(--skypec-ink-muted)] truncate">
+                    {currentSlideContext.slideKey} · {slideMediaItems.length} mục
+                  </div>
+                </div>
+
+                {/* Upload new media directly onto current slide */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={uploadingMedia}
+                    onClick={() => voiceUpRef.current?.click()}
+                    className="inline-flex flex-col items-center justify-center gap-1 py-2 px-1 rounded border border-[#006C99]/30 bg-[#E6F2F7] text-[#006C99] font-semibold hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
+                  >
+                    <FileAudio className="w-3.5 h-3.5" />
+                    <span className="text-[10px]">+ Voice</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadingMedia}
+                    onClick={() => imageUpRef.current?.click()}
+                    className="inline-flex flex-col items-center justify-center gap-1 py-2 px-1 rounded border border-[#006C99]/30 bg-[#E6F2F7] text-[#006C99] font-semibold hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    <span className="text-[10px]">+ Ảnh</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadingMedia}
+                    onClick={() => videoUpRef.current?.click()}
+                    className="inline-flex flex-col items-center justify-center gap-1 py-2 px-1 rounded border border-[#006C99]/30 bg-[#E6F2F7] text-[#006C99] font-semibold hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
+                  >
+                    <Film className="w-3.5 h-3.5" />
+                    <span className="text-[10px]">+ Video</span>
+                  </button>
+                  <input
+                    ref={voiceUpRef}
+                    type="file"
+                    accept="audio/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleSlideMediaUploadInsert('audio', f);
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={imageUpRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleSlideMediaUploadInsert('image', f);
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={videoUpRef}
+                    type="file"
+                    accept="video/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleSlideMediaUploadInsert('video', f);
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
+
+                {/* Voice / Audio on active slide */}
+                <div className="space-y-2">
+                  <div className="font-semibold text-[#173549] flex items-center justify-between">
+                    <span>Voice / Thuyết minh ({slideVoiceItems.length})</span>
+                  </div>
+                  {slideVoiceItems.length === 0 ? (
+                    <div className="p-2.5 rounded border border-dashed border-[var(--skypec-border)] text-[11px] text-[var(--skypec-ink-muted)]">
+                      Slide đang hiển thị chưa có tệp Voice/Audio. Nhấn <strong>+ Voice</strong> ở trên để tải lên.
+                    </div>
+                  ) : (
+                    slideVoiceItems.map((m) => (
+                      <div
+                        key={m.id}
+                        className="p-2.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-2"
+                      >
+                        <div className="font-semibold truncate" title={m.label}>
+                          {m.label}
+                        </div>
+                        <div className="font-mono text-[10px] text-[var(--skypec-ink-muted)] truncate" title={m.src}>
+                          {m.src}
+                        </div>
+                        <audio
+                          controls
+                          preload="none"
+                          src={`/scorm-sandbox/${proj.id}/${m.src}?t=${proj.updatedAt}`}
+                          className="w-full h-8"
+                        />
+                        {!/^(https?:|data:|blob:)/i.test(m.src) && (
+                          <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer text-[11px]">
+                            <Upload className="w-3 h-3" />
+                            <span>Thay Voice</span>
+                            <input
+                              type="file"
+                              accept="audio/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleSlideMediaReplace(m.src, f);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* Images / Video on active slide */}
+                <div className="space-y-2">
+                  <div className="font-semibold text-[#173549]">
+                    Hình ảnh &amp; Video ({slideVisualMedia.length})
+                  </div>
+                  {slideVisualMedia.length === 0 ? (
+                    <div className="p-2.5 rounded border border-dashed border-[var(--skypec-border)] text-[11px] text-[var(--skypec-ink-muted)]">
+                      Slide đang hiển thị chưa có hình ảnh hoặc video.
+                    </div>
+                  ) : (
+                    slideVisualMedia.map((m) => (
+                      <div
+                        key={m.id}
+                        className="p-2.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-2"
+                      >
+                        {m.kind === 'image' ? (
+                          <div className="h-24 rounded bg-white border border-[var(--skypec-border)] flex items-center justify-center overflow-hidden">
+                            <img
+                              src={`/scorm-sandbox/${proj.id}/${m.src}?t=${proj.updatedAt}`}
+                              alt={m.label}
+                              className="max-h-full max-w-full object-contain"
+                            />
+                          </div>
+                        ) : (
+                          <video
+                            controls
+                            src={`/scorm-sandbox/${proj.id}/${m.src}?t=${proj.updatedAt}`}
+                            className="w-full max-h-28 rounded bg-black"
+                          />
+                        )}
+                        <div className="font-semibold truncate" title={m.label}>
+                          {m.label}
+                        </div>
+                        <div className="font-mono text-[10px] text-[var(--skypec-ink-muted)] truncate" title={m.src}>
+                          {m.src}
+                        </div>
+                        {!/^(https?:|data:|blob:)/i.test(m.src) && (
+                          <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer text-[11px]">
+                            <Upload className="w-3 h-3" />
+                            <span>Thay thế tệp</span>
+                            <input
+                              type="file"
+                              accept={m.kind === 'video' ? 'video/*' : 'image/*'}
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleSlideMediaReplace(m.src, f);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {rightTab === 'versions' && (
+          <div className="space-y-3">
+            <h3 className="font-display font-semibold text-sm">{t(language, 'versionControl')}</h3>
+            <div className="flex gap-1.5">
+              <input
+                value={snapLabel}
+                onChange={(e) => setSnapLabel(e.target.value)}
+                placeholder="Tên bản chụp..."
+                className="flex-1 px-2.5 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)]"
+              />
+              <button
+                type="button"
+                onClick={createSnapshot}
+                className="px-3 py-1.5 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
+              >
+                Chụp
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {activeProject.versions.map((v) => (
+                <div
+                  key={v.id}
+                  className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-1.5"
+                >
+                  <div className="font-semibold">{v.label}</div>
+                  <div className="text-[11px] text-[var(--skypec-ink-muted)] tabular-nums">
+                    {new Date(v.createdAt).toLocaleString('vi-VN')} · {v.fileCount} tệp
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => restoreSnapshot(v.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#006C99] hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Khôi phục bản này</span>
+                  </button>
+                  {v.kind !== 'initial_backup' && <button type="button" onClick={()=>deleteSnapshot(v.id)} className="ml-2 text-red-600">Xóa bản chụp</button>}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {rightTab === 'ai' && (
+          <div className="space-y-3">
+            <h3 className="font-display font-semibold text-sm">Trợ lý AI E-Learning (Tùy chọn)</h3>
+            <select
+              aria-label="Tác vụ AI"
+              value={aiTask}
+              onChange={(e) => setAiTask(e.target.value as typeof aiTask)}
+              className="w-full px-2.5 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)]"
+            >
+              <option value="proofread">Kiểm tra chính tả &amp; văn phong</option>
+              <option value="rewrite">Viết lại súc tích theo chuẩn đào tạo</option>
+              <option value="quiz">Tạo câu hỏi trắc nghiệm từ nội dung</option>
+              <option value="explain_code">Giải thích &amp; gợi ý tối ưu mã SCORM</option>
+              <option value="explain_validation">Giải thích lỗi Validator</option>
+              <option value="translate">Dịch nội dung bài giảng</option>
+            </select>
+
+            <textarea
+              rows={5}
+              value={aiInput}
+              onChange={(e) => setAiInput(e.target.value)}
+              placeholder="Dán đoạn nội dung, mã HTML/JS hoặc lỗi cần AI hỗ trợ..."
+              className="w-full p-2.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)]"
+            />
+
+            <label className="flex items-start gap-2 text-[11px] text-[var(--skypec-ink-muted)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={aiConsent}
+                onChange={(e) => setAiConsent(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Tôi xác nhận gửi đoạn dữ liệu trên tới máy chủ Gemini AI (không tự động thực thi mã và chỉ áp dụng khi tôi duyệt).
+              </span>
+            </label>
+
+            <button
+              type="button"
+              disabled={aiLoading}
+              onClick={runAiAssist}
+              className="w-full py-2 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer"
+            >
+              {aiLoading ? 'Đang phân tích...' : 'Nhận đề xuất từ Trợ lý AI'}
+            </button>
+
+            {aiOutput && (
+              <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] whitespace-pre-wrap text-[11px] max-h-60 overflow-y-auto">
+                {aiOutput}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

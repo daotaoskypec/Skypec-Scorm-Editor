@@ -1,0 +1,78 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --skypec-blue: #006C99;
+  --skypec-blue-hover: #00587D;
+  --skypec-blue-soft: #E6F2F7;
+  --skypec-gold: #EECD2B;
+  --skypec-gold-hover: #DFBE1D;
+  --skypec-canvas: #FFFFFF;
+  --skypec-surface: #F2F6F7;
+  --skypec-ink: #173549;
+  --skypec-ink-muted: #4B6475;
+  --skypec-border: #D6E1E6;
+
+  --status-success: #15803D;
+  --status-warning: #B45309;
+  --status-error: #B91C1C;
+  --status-info: #006C99;
+}
+
+.dark {
+  --skypec-blue: #0082B8;
+  --skypec-blue-hover: #0097D6;
+  --skypec-blue-soft: #103247;
+  --skypec-gold: #EECD2B;
+  --skypec-gold-hover: #F5D94A;
+  --skypec-canvas: #0E1C26;
+  --skypec-surface: #142634;
+  --skypec-ink: #EAF2F6;
+  --skypec-ink-muted: #9CB3C2;
+  --skypec-border: #233E52;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: "DM Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+    background-color: var(--skypec-surface);
+    color: var(--skypec-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+    text-wrap: balance;
+  }
+
+  .font-mono, code, pre {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom thin scrollbars adhering to SKYPEC palette */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(23, 53, 73, 0.22);
+  border-radius: 4px;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(234, 242, 246, 0.22);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 108, 153, 0.55);
+}
