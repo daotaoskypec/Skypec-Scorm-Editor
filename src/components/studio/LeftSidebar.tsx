@@ -13,9 +13,9 @@ import {
   Trash2,
   Type,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore.ts';
-import { t } from '../../shared/locales.ts';
-import { ManifestItem } from '../../shared/types.ts';
+import { useStudioStore } from '../../store/useStudioStore';
+import { t } from '../../shared/locales';
+import { ManifestItem } from '../../shared/types';
 
 export const LeftSidebar: React.FC = () => {
   const {

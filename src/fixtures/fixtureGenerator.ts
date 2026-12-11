@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { StudioDatabase } from '../database/db.ts';
-import { importScormZipBuffer } from '../core/importer/scormImporter.ts';
+import { StudioDatabase } from '../database/db';
+import { importScormZipBuffer } from '../core/importer/scormImporter';
 
 function loadAssetOrPlaceholder(assetRelPath: string): Buffer | null {
   const full = path.resolve(process.cwd(), assetRelPath);

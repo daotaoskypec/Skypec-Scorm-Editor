@@ -1,6 +1,6 @@
-import { treeBytes, safeSnapshotPath, restoreSnapshotSafely, assertFreeSpace } from './src/core/storage.ts';
+import { treeBytes, safeSnapshotPath, restoreSnapshotSafely, assertFreeSpace } from './src/core/storage';
 import 'dotenv/config';
-import { planScorm12Repair } from './src/core/validator/autoRepair.ts';
+import { planScorm12Repair } from './src/core/validator/autoRepair';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,19 +8,19 @@ import express from 'express';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
-import { StudioDatabase } from './src/database/db.ts';
+import { StudioDatabase } from './src/database/db';
 import {
   guessMimeType,
   importScormZipBuffer,
   indexWorkspaceToDb,
-} from './src/core/importer/scormImporter.ts';
-import { exportWorkspaceAsZip } from './src/core/exporter/scormExporter.ts';
-import { resolveConfinedPath } from './src/core/security/zipSecurity.ts';
-import { parseImsManifest, serializeUpdatedManifest, resolveWorkspaceLaunches } from './src/core/manifest/manifestParser.ts';
+} from './src/core/importer/scormImporter';
+import { exportWorkspaceAsZip } from './src/core/exporter/scormExporter';
+import { resolveConfinedPath } from './src/core/security/zipSecurity';
+import { parseImsManifest, serializeUpdatedManifest } from './src/core/manifest/manifestParser';
 import {
   applyTextEditsToHtml,
   applyVisualPatchToHtml,
-} from './src/core/editor/contentExtractor.ts';
+} from './src/core/editor/contentExtractor';
 import {
   appendSlideInsertion,
   buildStudioOverridesRuntimeJs,
@@ -34,16 +34,16 @@ import {
   SlideInsertionItem,
   SlideOverridesStore,
   upsertSlideTransform,
-} from './src/core/editor/slideOverrides.ts';
-import { saveQuizItemsToContent } from './src/core/quiz/quizEngine.ts';
-import { runScormValidation } from './src/core/validator/scormValidator.ts';
+} from './src/core/editor/slideOverrides';
+import { saveQuizItemsToContent } from './src/core/quiz/quizEngine';
+import { runScormValidation } from './src/core/validator/scormValidator';
 import {
   analyzeConversionCompatibility,
   buildConversionShimScript,
   convertManifestToTarget,
-} from './src/core/converter/scormConverter.ts';
-import { ensureSeedFixtures } from './src/fixtures/fixtureGenerator.ts';
-import { ParsedManifest, QuizItem, RuntimeLogEntry } from './src/shared/types.ts';
+} from './src/core/converter/scormConverter';
+import { ensureSeedFixtures } from './src/fixtures/fixtureGenerator';
+import { ParsedManifest, QuizItem, RuntimeLogEntry } from './src/shared/types';
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -111,15 +111,13 @@ function loadFullProjectPayload(projectId: string) {
   const metaRow = db.db.prepare(`SELECT * FROM course_metadata WHERE project_id = ?`).get(projectId) as
     | Record<string, unknown>
     | undefined;
-  const manifestFile = resolveConfinedPath(project.workspacePath, project.manifestPath);
-  const rawManifestXml = fs.existsSync(manifestFile) && fs.statSync(manifestFile).isFile() ? fs.readFileSync(manifestFile, 'utf8') : String(metaRow?.raw_manifest_xml ?? '');
+  const rawManifestXml = String(metaRow?.raw_manifest_xml ?? '');
 
   let manifest: ParsedManifest | null = null;
   if (rawManifestXml) {
     try {
-      manifest = resolveWorkspaceLaunches(parseImsManifest(rawManifestXml), project.manifestPath, files.filter(f => !f.isDirectory).map(f => f.relPath));
-    } catch (error) {
-      console.error('Manifest parse failed:', error);
+      manifest = parseImsManifest(rawManifestXml);
+    } catch {
       manifest = null;
     }
   }
@@ -381,15 +379,6 @@ async function startServer() {
       db.db.prepare('DELETE FROM project_versions WHERE id = ? AND project_id = ?').run(v.id,proj.id);
       res.json({versions:db.listVersions(proj.id).map(({snapshotDir,...rest})=>rest)});
     } catch(e) { res.status(400).json({error:(e as Error).message}); }
-  });
-
-  app.post('/api/projects/:id/reindex', (req, res) => {
-    const proj = db.getProjectRow(req.params.id);
-    if (!proj) return res.status(404).json({error: 'Project not found'});
-    try {
-      indexWorkspaceToDb({db, projectId: proj.id, name: proj.name, workspacePath: proj.workspacePath, backupZipPath: proj.backupZipPath, sourceType: proj.sourceType});
-      res.json(loadFullProjectPayload(proj.id));
-    } catch (e) { res.status(400).json({error: e instanceof Error ? e.message : String(e)}); }
   });
 
   app.get('/api/projects/:id', (req, res) => {

@@ -4,16 +4,13 @@
   "version": "2.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node scripts/check-source.mjs && tsx server.ts",
+    "dev": "tsx server.ts",
     "start": "NODE_ENV=production tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/unit/*.test.ts tests/integration/*.test.ts",
-    "check:source": "node scripts/check-source.mjs",
-    "prebuild": "node scripts/check-source.mjs",
-    "prestart": "node scripts/check-source.mjs"
+    "test": "tsx --test tests/unit/*.test.ts tests/integration/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.9.0",

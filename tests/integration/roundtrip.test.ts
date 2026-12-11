@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { StudioDatabase } from '../../src/database/db.ts';
-import { importScormZipBuffer } from '../../src/core/importer/scormImporter.ts';
-import { exportWorkspaceAsZip } from '../../src/core/exporter/scormExporter.ts';
-import { buildScorm12FixtureZip } from '../../src/fixtures/fixtureGenerator.ts';
-import { applyTextEditsToHtml } from '../../src/core/editor/contentExtractor.ts';
+import { StudioDatabase } from '../../src/database/db';
+import { importScormZipBuffer } from '../../src/core/importer/scormImporter';
+import { exportWorkspaceAsZip } from '../../src/core/exporter/scormExporter';
+import { buildScorm12FixtureZip } from '../../src/fixtures/fixtureGenerator';
+import { applyTextEditsToHtml } from '../../src/core/editor/contentExtractor';
 
 test('end-to-end ZIP import -> edit HTML -> export clean ZIP -> re-import preserves edit and keeps original backup intact', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scorm-studio-test-'));

@@ -10,14 +10,14 @@ import {
   QuizItem,
   TextSegment,
   VendorDetectionResult,
-} from '../../shared/types.ts';
-import { StudioDatabase } from '../../database/db.ts';
-import { extractTextSegmentsFromHtml, scanFileReferences } from '../editor/contentExtractor.ts';
-import { flattenScos, parseImsManifest, resolveWorkspaceLaunches } from '../manifest/manifestParser.ts';
-import { extractQuizItemsFromFile } from '../quiz/quizEngine.ts';
-import { resolveConfinedPath, validateZipEntries, ZipEntryMeta } from '../security/zipSecurity.ts';
-import { runScormValidation } from '../validator/scormValidator.ts';
-import { detectAuthoringVendor } from './vendorDetector.ts';
+} from '../../shared/types';
+import { StudioDatabase } from '../../database/db';
+import { extractTextSegmentsFromHtml, scanFileReferences } from '../editor/contentExtractor';
+import { flattenScos, parseImsManifest } from '../manifest/manifestParser';
+import { extractQuizItemsFromFile } from '../quiz/quizEngine';
+import { resolveConfinedPath, validateZipEntries, ZipEntryMeta } from '../security/zipSecurity';
+import { runScormValidation } from '../validator/scormValidator';
+import { detectAuthoringVendor } from './vendorDetector';
 
 const MIME_MAP: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -274,11 +274,10 @@ export function indexWorkspaceToDb(params: {
   const rawManifestXml = textContents.get(manifestRelPath) ?? null;
 
   let parsedManifest: ParsedManifest | null = null;
-  if (rawManifestXml !== null) {
+  if (rawManifestXml) {
     try {
-      parsedManifest = resolveWorkspaceLaunches(parseImsManifest(rawManifestXml), manifestRelPath, fileEntries.filter(f => !f.isDirectory).map(f => f.relPath));
-    } catch (error) {
-      console.error(`Manifest parse failed (${manifestRelPath}):`, error);
+      parsedManifest = parseImsManifest(rawManifestXml);
+    } catch {
       parsedManifest = null;
     }
   }
@@ -291,7 +290,7 @@ export function indexWorkspaceToDb(params: {
   );
 
   const scos = parsedManifest ? flattenScos(parsedManifest.organizations) : [];
-  const scormVersion = parsedManifest?.scormVersion ?? (manifestCandidates.length ? 'Unknown' : fileEntries.some((f) => ['.html', '.htm'].includes(f.ext)) ? 'HTML5' : 'Unknown');
+  const scormVersion = parsedManifest?.scormVersion ?? (fileEntries.some((f) => f.ext === '.html') ? 'HTML5' : 'Unknown');
   const courseTitle = parsedManifest?.metadata.title || name;
 
   const project: ProjectSummary = {
@@ -407,12 +406,6 @@ export function indexWorkspaceToDb(params: {
       );
     }
 
-    for (const table of ['scos', 'organizations', 'resources', 'course_metadata']) {
-      sql.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId);
-    }
-    if (!parsedManifest && rawManifestXml !== null) {
-      sql.prepare(`INSERT INTO course_metadata (project_id, raw_manifest_xml) VALUES (?, ?)`).run(projectId, rawManifestXml);
-    }
     if (parsedManifest) {
       sql
         .prepare(

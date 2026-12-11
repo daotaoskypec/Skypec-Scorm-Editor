@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore.ts';
-import { t } from '../../shared/locales.ts';
-import { ParsedManifest } from '../../shared/types.ts';
+import { useStudioStore } from '../../store/useStudioStore';
+import { t } from '../../shared/locales';
+import { ParsedManifest } from '../../shared/types';
 
 export const ManifestEditor: React.FC = () => {
   const { language, activeProject, setActiveProjectPayload, setNotice } = useStudioStore();

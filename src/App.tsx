@@ -11,23 +11,23 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import { CenterTab, useStudioStore } from './store/useStudioStore.ts';
-import { t } from './shared/locales.ts';
-import { HeaderBar } from './components/common/HeaderBar.tsx';
-import { CreateHtml5Modal, GuideModal, SettingsModal } from './components/common/Modals.tsx';
-import { DashboardView } from './components/dashboard/DashboardView.tsx';
-import { LeftSidebar } from './components/studio/LeftSidebar.tsx';
-import { PlayerStage } from './components/studio/PlayerStage.tsx';
-import { MonacoCodeEditor } from './components/editor/MonacoCodeEditor.tsx';
-import { ManifestEditor } from './components/studio/ManifestEditor.tsx';
+import { CenterTab, useStudioStore } from './store/useStudioStore';
+import { t } from './shared/locales';
+import { HeaderBar } from './components/common/HeaderBar';
+import { CreateHtml5Modal, GuideModal, SettingsModal } from './components/common/Modals';
+import { DashboardView } from './components/dashboard/DashboardView';
+import { LeftSidebar } from './components/studio/LeftSidebar';
+import { PlayerStage } from './components/studio/PlayerStage';
+import { MonacoCodeEditor } from './components/editor/MonacoCodeEditor';
+import { ManifestEditor } from './components/studio/ManifestEditor';
 import {
   MediaManagerPanel,
   QuizEditorPanel,
   TextContentPanel,
-} from './components/studio/TextMediaQuizPanels.tsx';
-import { ValidatorConverterPanel } from './components/studio/ValidatorConverterPanel.tsx';
-import { RightInspector } from './components/studio/RightInspector.tsx';
-import { BottomDrawer } from './components/studio/BottomDrawer.tsx';
+} from './components/studio/TextMediaQuizPanels';
+import { ValidatorConverterPanel } from './components/studio/ValidatorConverterPanel';
+import { RightInspector } from './components/studio/RightInspector';
+import { BottomDrawer } from './components/studio/BottomDrawer';
 
 export default function App() {
   const {

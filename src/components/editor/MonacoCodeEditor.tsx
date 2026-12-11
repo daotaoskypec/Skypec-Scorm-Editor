@@ -6,7 +6,7 @@ import cssWorker from 'monaco-editor/language/css/css.worker.js?worker';
 import htmlWorker from 'monaco-editor/language/html/html.worker.js?worker';
 import tsWorker from 'monaco-editor/language/typescript/ts.worker.js?worker';
 import { AlertTriangle, Save, Search, X } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore.ts';
+import { useStudioStore } from '../../store/useStudioStore';
 
 // Configure local Vite workers so Monaco works 100% offline with zero CDN
 if (typeof self !== 'undefined' && !(self as unknown as { MonacoEnvironment?: unknown }).MonacoEnvironment) {

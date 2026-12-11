@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore.ts';
-import { t } from '../../shared/locales.ts';
+import { useStudioStore } from '../../store/useStudioStore';
+import { t } from '../../shared/locales';
 
 export const GuideModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
   if (!open) return null;

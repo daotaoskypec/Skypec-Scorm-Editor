@@ -8,7 +8,7 @@ import {
   ProjectVersionSnapshot,
   RuntimeLogEntry,
   ValidationReport,
-} from '../shared/types.ts';
+} from '../shared/types';
 
 export class StudioDatabase {
   public db: DatabaseSync;

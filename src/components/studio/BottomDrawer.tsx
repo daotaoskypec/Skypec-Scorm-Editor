@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, Download, Trash2 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore.ts';
-import { t } from '../../shared/locales.ts';
+import { useStudioStore } from '../../store/useStudioStore';
+import { t } from '../../shared/locales';
 
 export const BottomDrawer: React.FC = () => {
   const {

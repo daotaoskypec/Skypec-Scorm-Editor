@@ -1,5 +1,5 @@
-import { ConverterCompatibilityReport, ParsedManifest } from '../../shared/types.ts';
-import { serializeUpdatedManifest } from '../manifest/manifestParser.ts';
+import { ConverterCompatibilityReport, ParsedManifest } from '../../shared/types';
+import { serializeUpdatedManifest } from '../manifest/manifestParser';
 
 export function analyzeConversionCompatibility(
   manifest: ParsedManifest,

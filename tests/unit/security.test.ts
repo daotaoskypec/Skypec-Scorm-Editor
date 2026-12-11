@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { resolveConfinedPath, validateZipEntries } from '../../src/core/security/zipSecurity.ts';
-import { validateXmlSafety } from '../../src/core/security/xmlSecurity.ts';
+import { resolveConfinedPath, validateZipEntries } from '../../src/core/security/zipSecurity';
+import { validateXmlSafety } from '../../src/core/security/xmlSecurity';
 
 test('rejects Zip Slip traversal, absolute paths, symlinks, executables, and Windows reserved names', () => {
   const res = validateZipEntries([

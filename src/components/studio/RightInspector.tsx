@@ -21,10 +21,10 @@ import {
   Underline,
   Upload,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore.ts';
-import { ButtonActionType } from '../../shared/types.ts';
-import { t } from '../../shared/locales.ts';
-import { flattenScos } from '../../core/manifest/manifestParser.ts';
+import { useStudioStore } from '../../store/useStudioStore';
+import { ButtonActionType } from '../../shared/types';
+import { t } from '../../shared/locales';
+import { flattenScos } from '../../core/manifest/manifestParser';
 
 function postToVisualSandbox(message: unknown) {
   const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');

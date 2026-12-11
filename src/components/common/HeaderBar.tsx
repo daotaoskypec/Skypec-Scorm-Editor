@@ -1,4 +1,4 @@
-import { ExportButton } from './ExportButton.tsx';
+import { ExportButton } from './ExportButton';
 import React from 'react';
 import {
   ArrowLeft,
@@ -11,8 +11,8 @@ import {
   Sparkles,
   Undo2,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore.ts';
-import { t } from '../../shared/locales.ts';
+import { useStudioStore } from '../../store/useStudioStore';
+import { t } from '../../shared/locales';
 
 interface HeaderBarProps {
   onOpenZipClick: () => void;
