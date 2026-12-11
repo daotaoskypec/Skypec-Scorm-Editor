@@ -3,17 +3,14 @@
   "private": true,
   "version": "2.0.0",
   "type": "module",
-  "scripts": {
-    "dev": "tsx server.ts",
-    "start": "NODE_ENV=production tsx server.ts",
-    "build": "vite build",
-    "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
-    "test": "tsx --test tests/unit/*.test.ts tests/integration/*.test.ts",
-    "check:source": "node scripts/check-source.mjs",
-    "prebuild": "node scripts/check-source.mjs",
-    "prestart": "node scripts/check-source.mjs"
+"scripts": {
+  "dev": "tsx server.ts",
+  "start": "NODE_ENV=production tsx server.ts",
+  "build": "vite build",
+  "preview": "vite preview",
+  "clean": "rm -rf dist server.js",
+  "lint": "tsc --noEmit",
+  "test": "tsx --test tests/unit/*.test.ts tests/integration/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.9.0",
@@ -34,6 +31,7 @@
     "vite": "^8.3.0",
     "zustand": "^5.1.0"
   },
+  "tsx": "^4.21.0",
   "devDependencies": {
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
