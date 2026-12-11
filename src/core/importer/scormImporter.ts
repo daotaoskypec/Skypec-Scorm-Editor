@@ -12,7 +12,11 @@ import {
   VendorDetectionResult,
 } from '../../shared/types.ts';
 import { StudioDatabase } from '../../database/db.ts';
-import { extractTextSegmentsFromHtml, scanFileReferences } from '../editor/contentExtractor.ts';
+import {
+  extractTextSegmentsFromDataFile,
+  extractTextSegmentsFromHtml,
+  scanFileReferences,
+} from '../editor/contentExtractor.ts';
 import { flattenScos, parseImsManifest, resolveWorkspaceLaunches } from '../manifest/manifestParser.ts';
 import { extractQuizItemsFromFile } from '../quiz/quizEngine.ts';
 import { resolveConfinedPath, validateZipEntries, ZipEntryMeta } from '../security/zipSecurity.ts';
@@ -331,8 +335,10 @@ export function indexWorkspaceToDb(params: {
 
     if (f.ext === '.html' || f.ext === '.htm') {
       allTextSegments.push(...extractTextSegmentsFromHtml(projectId, f.relPath, txt, parsedManifest?.metadata.language || 'vi'));
+    } else if (f.ext === '.json' || f.ext === '.js') {
+      allTextSegments.push(...extractTextSegmentsFromDataFile(projectId, f.relPath, txt, f.ext, parsedManifest?.metadata.language || 'vi'));
     }
-    if (f.ext === '.html' || f.ext === '.htm' || f.ext === '.json') {
+    if (f.ext === '.html' || f.ext === '.htm' || f.ext === '.json' || f.ext === '.js') {
       allQuizItems.push(...extractQuizItemsFromFile(projectId, f.relPath, txt, f.ext));
     }
     if (f.ext === '.html' || f.ext === '.htm' || f.ext === '.css') {
@@ -487,7 +493,7 @@ export function indexWorkspaceToDb(params: {
       `INSERT OR REPLACE INTO text_segments (id, project_id, file_path, selector, node_type, original_text, current_text, language, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
-    for (const seg of allTextSegments.slice(0, 1500)) {
+    for (const seg of allTextSegments.slice(0, 5000)) {
       insSeg.run(
         seg.id,
         seg.projectId,

@@ -128,6 +128,245 @@ export function applyTextEditsToHtml(
   return { updatedHtml: $.html(), appliedCount, warnings };
 }
 
+const BLOCK_CHILD_SELECTOR =
+  'h1,h2,h3,h4,h5,h6,p,div,section,article,aside,header,footer,main,nav,ul,ol,li,table,thead,tbody,tr,td,th,blockquote,pre,form,figure,figcaption,video,audio,iframe,button,select,textarea,input';
+
+const SKIP_DATA_TEXT_FILES = new Set([
+  'studio-overrides.json',
+  'audio-manifest.json',
+  'package.json',
+  'package-lock.json',
+  'tsconfig.json',
+  'gt083-runtime-profile.json',
+  'manifest.json',
+]);
+
+const SKIP_DATA_KEYS = new Set([
+  'id',
+  'course_id',
+  'section_id',
+  'quiz_slide_id',
+  'source_slide_id',
+  'source_question_id',
+  'source_ref',
+  'scorm_version',
+  'brand',
+  'src',
+  'alt',
+  'role',
+  'kind',
+  'type',
+  'mime',
+  'mimetype',
+  'image_map',
+  'correct_order',
+  'questions',
+  'quiz_slides',
+]);
+
+export function parseJsDataAssignment(
+  content: string
+): { prefix: string; parsed: unknown; suffix: string } | null {
+  const match = content.match(
+    /^((?:\s*(?:\/\*[\s\S]*?\*\/|\/\/[^\r\n]*)\s*)*\s*(?:(?:window|globalThis|self)(?:\.[A-Za-z0-9_$]+|\[['"][^'"]+['"]\])|(?:var|let|const)\s+[A-Za-z0-9_$]+)\s*=\s*)([\s\S]+?)(\s*;?\s*)$/
+  );
+  if (!match) return null;
+  const [, prefix, jsonBody, suffix] = match;
+  try {
+    const parsed = JSON.parse(jsonBody);
+    return { prefix, parsed, suffix };
+  } catch {
+    return null;
+  }
+}
+
+function isEditableDataString(keyName: string, val: string): boolean {
+  const trimmed = val.replace(/\s+/g, ' ').trim();
+  if (trimmed.length < 2) return false;
+  const lowerKey = keyName.toLowerCase();
+  if (SKIP_DATA_KEYS.has(lowerKey)) return false;
+  if (/^[A-Z0-9_-]{2,24}$/.test(trimmed)) return false;
+  if (/^(https?:|mailto:|data:|blob:|\/)/i.test(trimmed)) return false;
+  if (/\.(mp3|wav|ogg|m4a|mp4|webm|png|jpe?g|gif|webp|svg|html?|js|css|json|xml|pdf)$/i.test(trimmed)) {
+    return false;
+  }
+  if (/^#[0-9a-f]{3,8}$/i.test(trimmed)) return false;
+  if (/^(completed|passed|failed|incomplete|choice|reveal|sequence|matching|classification|single_choice|multiple_choice|true_false)$/i.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+export function extractTextSegmentsFromDataFile(
+  projectId: string,
+  filePath: string,
+  content: string,
+  ext: string,
+  language = 'vi'
+): TextSegment[] {
+  const baseName = path.posix.basename(filePath).toLowerCase();
+  if (SKIP_DATA_TEXT_FILES.has(baseName)) return [];
+
+  let root: unknown = null;
+  const lowerExt = ext.toLowerCase();
+  if (lowerExt === '.json') {
+    try {
+      root = JSON.parse(content);
+    } catch {
+      return [];
+    }
+  } else if (lowerExt === '.js') {
+    const jsParsed = parseJsDataAssignment(content);
+    if (!jsParsed) return [];
+    root = jsParsed.parsed;
+  } else {
+    return [];
+  }
+
+  if (!root || typeof root !== 'object') return [];
+  const rootObj = root as Record<string, unknown>;
+  const hasModulesWithTheory =
+    Array.isArray(rootObj.modules) &&
+    rootObj.modules.some((m) => m && typeof m === 'object' && Array.isArray((m as Record<string, unknown>).theory));
+
+  const segments: TextSegment[] = [];
+  let segIdx = 0;
+
+  const visit = (node: unknown, jsonPath: string, keyName: string) => {
+    if (typeof node === 'string') {
+      if (!isEditableDataString(keyName, node)) return;
+      const cleanText = node.replace(/\s+/g, ' ').trim();
+      const selector = `data:${jsonPath}`;
+      segments.push({
+        id: `${projectId}::${filePath}::${selector}::${segIdx++}`,
+        projectId,
+        filePath,
+        selector,
+        nodeType: keyName || 'text',
+        originalText: cleanText,
+        currentText: cleanText,
+        language,
+        status: 'original',
+        placeholders: extractPlaceholders(cleanText),
+      });
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        visit(node[i], `${jsonPath}[${i}]`, keyName);
+      }
+      return;
+    }
+    if (node && typeof node === 'object') {
+      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        if (SKIP_DATA_KEYS.has(k.toLowerCase())) continue;
+        // Avoid extracting duplicate root `theory` array when `modules[*].theory` covers the same slides
+        if (jsonPath === '$' && k === 'theory' && hasModulesWithTheory) continue;
+        visit(v, `${jsonPath}.${k}`, k);
+      }
+    }
+  };
+
+  visit(root, '$', 'root');
+  return segments;
+}
+
+function setValueAtDataPath(root: unknown, selectorPath: string, newText: string): boolean {
+  if (!selectorPath.startsWith('data:$.')) return false;
+  const expr = selectorPath.slice('data:$'.length);
+  const tokens: Array<string | number> = [];
+  const tokenRe = /\.([A-Za-z0-9_$]+)|\[(\d+)\]/g;
+  let m: RegExpExecArray | null;
+  let lastIndex = 0;
+  while ((m = tokenRe.exec(expr)) !== null) {
+    if (m.index !== lastIndex) return false;
+    lastIndex = tokenRe.lastIndex;
+    if (m[1] !== undefined) tokens.push(m[1]);
+    else if (m[2] !== undefined) tokens.push(Number(m[2]));
+  }
+  if (lastIndex !== expr.length || tokens.length === 0) return false;
+
+  let cur: unknown = root;
+  for (let i = 0; i < tokens.length - 1; i++) {
+    const tok = tokens[i];
+    if (cur == null || typeof cur !== 'object') return false;
+    cur = (cur as Record<string | number, unknown>)[tok];
+  }
+  const finalTok = tokens[tokens.length - 1];
+  if (cur == null || typeof cur !== 'object') return false;
+  const container = cur as Record<string | number, unknown>;
+  if (typeof container[finalTok] !== 'string') return false;
+  container[finalTok] = newText;
+  return true;
+}
+
+export function applyTextEditsToDataFile(
+  content: string,
+  ext: string,
+  edits: Array<{ selector: string; originalText: string; newText: string }>
+): { updatedContent: string; appliedCount: number; warnings: string[] } {
+  const lowerExt = ext.toLowerCase();
+  let root: unknown = null;
+  let jsWrap: { prefix: string; suffix: string } | null = null;
+
+  if (lowerExt === '.json') {
+    try {
+      root = JSON.parse(content);
+    } catch {
+      return { updatedContent: content, appliedCount: 0, warnings: ['Không thể phân tích JSON nguồn.'] };
+    }
+  } else if (lowerExt === '.js') {
+    const parsed = parseJsDataAssignment(content);
+    if (!parsed) {
+      return { updatedContent: content, appliedCount: 0, warnings: ['Tệp JS không phải dữ liệu JSON chuẩn.'] };
+    }
+    root = parsed.parsed;
+    jsWrap = { prefix: parsed.prefix, suffix: parsed.suffix };
+  } else {
+    return { updatedContent: content, appliedCount: 0, warnings: [`Định dạng không hỗ trợ: ${ext}`] };
+  }
+
+  let appliedCount = 0;
+  const warnings: string[] = [];
+
+  for (const edit of edits) {
+    const expectedPlaceholders = extractPlaceholders(edit.originalText);
+    for (const ph of expectedPlaceholders) {
+      if (!edit.newText.includes(ph)) {
+        warnings.push(`Placeholder '${ph}' missing in edited text for ${edit.selector}`);
+      }
+    }
+
+    let hit = false;
+    if (edit.selector.startsWith('data:$.')) {
+      hit = setValueAtDataPath(root, edit.selector, edit.newText);
+    }
+    // Sync duplicate string occurrences (e.g. root.theory alongside modules[].theory) or fallback by originalText
+    const normOrig = edit.originalText.replace(/\s+/g, ' ').trim();
+    if (normOrig.length >= 2 && normOrig !== edit.newText.replace(/\s+/g, ' ').trim()) {
+      const mirrored = replaceMatchingJsonStrings(root, normOrig, edit.newText);
+      if (mirrored.changed) {
+        root = mirrored.next;
+        hit = true;
+      }
+    }
+    if (hit) {
+      appliedCount += 1;
+    } else {
+      warnings.push(`Không tìm thấy mục văn bản trong dữ liệu: ${edit.selector}`);
+    }
+  }
+
+  if (appliedCount === 0) {
+    return { updatedContent: content, appliedCount: 0, warnings };
+  }
+
+  const updatedContent = jsWrap
+    ? `${jsWrap.prefix}${JSON.stringify(root)}${jsWrap.suffix || ';'}`
+    : JSON.stringify(root, null, 2);
+  return { updatedContent, appliedCount, warnings };
+}
+
 export function applyVisualPatchToHtml(
   htmlContent: string,
   patch: {
@@ -250,8 +489,10 @@ export function applyVisualPatchToHtml(
     return { updatedHtml: $.html(), applied: true };
   }
 
-  if (patch.textContent !== undefined && $target.children().length === 0) {
+  let mutated = false;
+  if (patch.textContent !== undefined && $target.children(BLOCK_CHILD_SELECTOR).length === 0) {
     $target.text(patch.textContent);
+    mutated = true;
   }
 
   if (patch.styles) {
@@ -294,6 +535,7 @@ export function applyVisualPatchToHtml(
       const val = (patch.styles as Record<string, string | undefined>)[prop];
       if (val !== undefined && val !== '') {
         styleMap.set(cssName, val);
+        mutated = true;
       }
     }
     const merged = Array.from(styleMap.entries())
@@ -313,6 +555,7 @@ export function applyVisualPatchToHtml(
         }
       }
       $target.attr(k, v);
+      mutated = true;
     }
   }
 
@@ -323,6 +566,11 @@ export function applyVisualPatchToHtml(
     } else {
       $target.attr('data-studio-action', JSON.stringify(safeAction));
     }
+    mutated = true;
+  }
+
+  if (!mutated) {
+    return { updatedHtml: htmlContent, applied: false };
   }
 
   return { updatedHtml: $.html(), applied: true };
@@ -385,22 +633,14 @@ export function applyDynamicTextPatchToContent(
   }
 
   if (lowerExt === '.js') {
-    const match = content.match(
-      /^(\s*(?:(?:window|globalThis|self)\.[A-Za-z0-9_$]+|(?:var|let|const)\s+[A-Za-z0-9_$]+)\s*=\s*)([\s\S]+?)(\s*;?\s*)$/
-    );
-    if (!match) return { updatedContent: content, applied: false };
-    const [, prefix, jsonBody, suffix] = match;
-    try {
-      const parsed = JSON.parse(jsonBody);
-      const res = replaceMatchingJsonStrings(parsed, normalizedOriginal, newText);
-      if (!res.changed) return { updatedContent: content, applied: false };
-      return {
-        updatedContent: `${prefix}${JSON.stringify(res.next)}${suffix || ';'}`,
-        applied: true,
-      };
-    } catch {
-      return { updatedContent: content, applied: false };
-    }
+    const parsedJs = parseJsDataAssignment(content);
+    if (!parsedJs) return { updatedContent: content, applied: false };
+    const res = replaceMatchingJsonStrings(parsedJs.parsed, normalizedOriginal, newText);
+    if (!res.changed) return { updatedContent: content, applied: false };
+    return {
+      updatedContent: `${parsedJs.prefix}${JSON.stringify(res.next)}${parsedJs.suffix || ';'}`,
+      applied: true,
+    };
   }
 
   return { updatedContent: content, applied: false };

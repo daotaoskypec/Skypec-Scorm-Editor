@@ -336,6 +336,7 @@ export interface VisualElementSelection {
   filePath?: string;
   tagName: string;
   textContent: string;
+  textEditable?: boolean;
   styles: {
     color: string;
     backgroundColor: string;

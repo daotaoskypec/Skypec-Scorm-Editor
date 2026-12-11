@@ -27,7 +27,7 @@ import {
   Type,
   Underline,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore.ts';
+import { isVisualDraftDirty, useStudioStore } from '../../store/useStudioStore.ts';
 import { t } from '../../shared/locales.ts';
 import { Scorm12Engine } from '../../core/runtime/scorm12/Scorm12Engine.ts';
 import { Scorm2004Engine } from '../../core/runtime/scorm2004/Scorm2004Engine.ts';
@@ -59,14 +59,13 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     visualSelection,
     visualFilePath,
     visualDraft,
-    visualOriginalText,
     visualInteractionMode,
     currentSlideContext,
     setVisualSelection,
     updateVisualDraft,
     setVisualInteractionMode,
-    setVisualOriginalText,
     setCurrentSlideContext,
+    commitVisualDraft,
     setActiveProjectPayload,
     setRightTab,
     setNotice,
@@ -82,6 +81,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
   const [seqWarning, setSeqWarning] = useState<string | null>(null);
   const [apiReady, setApiReady] = useState(false);
   const [insertingSlideItem, setInsertingSlideItem] = useState(false);
+  const [savingVisual, setSavingVisual] = useState(false);
 
   const manifest = activeProject?.manifest ?? null;
   const scos = useMemo(() => (manifest ? flattenScos(manifest.organizations) : []), [manifest]);
@@ -482,6 +482,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
       iframeRef.current?.contentWindow?.postMessage(
         {
           type: 'SCORM_VISUAL_INSERT_PREVIEW',
+          sourceType: data.sourceType,
           item: data.insertedItem || {
             id: itemId,
             kind,
@@ -535,6 +536,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
       iframeRef.current?.contentWindow?.postMessage(
         {
           type: 'SCORM_VISUAL_INSERT_PREVIEW',
+          sourceType: data.sourceType,
           item: data.item,
         },
         '*'
@@ -689,7 +691,11 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
               <div className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]">
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
+                    if (isVisualDraftDirty(visualDraft)) {
+                      const saved = await commitVisualDraft({ silent: true });
+                      if (!saved.ok) return;
+                    }
                     setVisualSelection(null);
                     iframeRef.current?.contentWindow?.postMessage(
                       { type: 'SCORM_VISUAL_NAV_SLIDE', direction: 'prev' },
@@ -704,7 +710,11 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
+                    if (isVisualDraftDirty(visualDraft)) {
+                      const saved = await commitVisualDraft({ silent: true });
+                      if (!saved.ok) return;
+                    }
                     setVisualSelection(null);
                     iframeRef.current?.contentWindow?.postMessage(
                       { type: 'SCORM_VISUAL_NAV_SLIDE', direction: 'next' },
@@ -782,47 +792,23 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
               {visualSelection && visualDraft && visualFilePath ? (
                 <button
                   type="button"
+                  disabled={savingVisual}
                   onClick={async () => {
-                    const res = await fetch(`/api/projects/${proj.id}/visual-patch`, {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        filePath: visualFilePath,
-                        originalText: visualOriginalText,
-                        slideKey: currentSlideContext?.slideKey,
-                        patch: {
-                          selector: visualSelection.selector,
-                          action: 'update',
-                          textContent: visualDraft.textModified ? visualDraft.textContent : undefined,
-                          ...(visualDraft.actionModified ? { buttonAction: visualDraft.buttonAction } : {}),
-                          styles: { ...visualDraft.changedStyles },
-                        },
-                      }),
-                    });
-                    const data = await res.json();
-                    if (res.ok && data.applied) {
-                      setActiveProjectPayload(data.payload);
-                      setVisualOriginalText(visualDraft.textContent);
-                      setNotice({
-                        type: 'success',
-                        text:
-                          data.sourceType === 'dynamic-data'
-                            ? `Đã lưu nội dung chữ vào dữ liệu bài giảng (${(data.updatedFiles || []).join(', ')})`
-                            : data.sourceType === 'slide-overrides'
-                            ? `Đã lưu bố cục & định dạng cho slide ${currentSlideContext?.slideKey || ''}`
-                            : `Đã lưu thay đổi trực quan vào ${visualFilePath}`,
-                      });
-                    } else {
-                      setNotice({
-                        type: 'error',
-                        text: data.reason || 'Không ánh xạ được selector để lưu trực tiếp.',
-                      });
+                    setSavingVisual(true);
+                    try {
+                      await commitVisualDraft();
+                    } finally {
+                      setSavingVisual(false);
                     }
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-semibold cursor-pointer disabled:opacity-50 ${
+                    isVisualDraftDirty(visualDraft)
+                      ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
+                      : 'bg-[#006C99] hover:bg-[#00587D] text-white'
+                  }`}
                 >
                   <Save className="w-4 h-4" />
-                  <span>Lưu</span>
+                  <span>{savingVisual ? 'Đang lưu...' : isVisualDraftDirty(visualDraft) ? 'Lưu*' : 'Lưu'}</span>
                 </button>
               ) : (
                 <span className="font-medium text-[#006C99] truncate max-w-[260px]" title={currentSlideContext?.slideTitle || ''}>

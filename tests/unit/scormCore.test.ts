@@ -12,14 +12,21 @@ import { runScormValidation } from '../../src/core/validator/scormValidator.ts';
 import { analyzeConversionCompatibility, convertManifestToTarget } from '../../src/core/converter/scormConverter.ts';
 import {
   applyDynamicTextPatchToContent,
+  applyTextEditsToDataFile,
   applyTextEditsToHtml,
   applyVisualPatchToHtml,
+  extractTextSegmentsFromDataFile,
   extractTextSegmentsFromHtml,
 } from '../../src/core/editor/contentExtractor.ts';
-import { extractQuizItemsFromFile, saveQuizItemsToContent } from '../../src/core/quiz/quizEngine.ts';
+import {
+  extractQuizItemsFromFile,
+  mergeUpdatedQuestionsByIdIntoCourseData,
+  saveQuizItemsToContent,
+} from '../../src/core/quiz/quizEngine.ts';
 import {
   appendSlideInsertion,
   buildStudioOverridesRuntimeJs,
+  clearSlideTransformFields,
   deleteSlideElement,
   duplicateSlideElement,
   ensureHtmlIncludesOverridesScript,
@@ -507,4 +514,127 @@ test('updateManifestPathsAfterFileChange updates manifest on delete and rename',
   assert.ok(!afterDelete.includes('assets/new.png'));
   assert.ok(afterDelete.includes('assets/keep.png'));
 });
+
+test('applyVisualPatchToHtml allows inline children like <strong> and returns applied:false on empty no-op', () => {
+  const html = `<html><body><p id="inline-p">Xin <strong>chào</strong> học viên</p><div id="block-wrap"><p>Con</p></div></body></html>`;
+
+  const inlineRes = applyVisualPatchToHtml(html, {
+    selector: '#inline-p',
+    textContent: 'Nội dung đã cập nhật hoàn chỉnh',
+  });
+  assert.equal(inlineRes.applied, true);
+  assert.ok(inlineRes.updatedHtml.includes('Nội dung đã cập nhật hoàn chỉnh'));
+
+  const noopRes = applyVisualPatchToHtml(html, {
+    selector: '#block-wrap',
+    textContent: 'Không được ghi đè khối bọc',
+  });
+  assert.equal(noopRes.applied, false);
+});
+
+test('extractTextSegmentsFromDataFile and applyTextEditsToDataFile support commented JS data and mirror modules[].theory & root.theory', () => {
+  const courseObj = {
+    course_id: 'GT083',
+    theory: [
+      { id: 'T01', title: 'Tổng quan an toàn', body: 'Nội dung gốc phần lý thuyết' },
+    ],
+    modules: [
+      {
+        id: 'M01',
+        title: 'Module 1',
+        theory: [
+          { id: 'T01', title: 'Tổng quan an toàn', body: 'Nội dung gốc phần lý thuyết' },
+        ],
+      },
+    ],
+  };
+  const jsSource = `/* generated data */\nwindow.GT083_COURSE_DATA = ${JSON.stringify(courseObj)};\n`;
+
+  const segs = extractTextSegmentsFromDataFile('p1', 'data/course-data.js', jsSource, '.js');
+  // Root duplicate theory and course_id ('GT083') / id ('T01','M01') should not be extracted
+  assert.equal(segs.some((s) => s.currentText === 'GT083'), false);
+  assert.equal(segs.filter((s) => s.currentText === 'Tổng quan an toàn').length, 1);
+
+  const titleSeg = segs.find((s) => s.currentText === 'Tổng quan an toàn')!;
+  const bodySeg = segs.find((s) => s.currentText === 'Nội dung gốc phần lý thuyết')!;
+
+  const edited = applyTextEditsToDataFile(jsSource, '.js', [
+    { selector: titleSeg.selector, originalText: titleSeg.currentText, newText: 'Tổng quan an toàn mới' },
+    { selector: bodySeg.selector, originalText: bodySeg.currentText, newText: 'Nội dung mới đã cập nhật' },
+  ]);
+  assert.equal(edited.appliedCount, 2);
+  assert.ok(edited.updatedContent.startsWith('/* generated data */'));
+  const reparsedJson = JSON.parse(
+    edited.updatedContent.replace(/^[\s\S]*?window\.GT083_COURSE_DATA\s*=\s*/, '').replace(/;\s*$/, '')
+  );
+  assert.equal(reparsedJson.theory[0].title, 'Tổng quan an toàn mới');
+  assert.equal(reparsedJson.modules[0].theory[0].title, 'Tổng quan an toàn mới');
+  assert.equal(reparsedJson.modules[0].theory[0].body, 'Nội dung mới đã cập nhật');
+});
+
+test('quizEngine edits JS course data, syncs module quiz_slides, and mirrors standalone quiz edits into sibling JS', () => {
+  const compositeData = {
+    course_id: 'GT083',
+    pass_mark: 80,
+    theory: [{ id: 'T01', title: 'Bài 1' }],
+    questions: [
+      { id: 'Q01', stem: 'Câu hỏi JS gốc?', options: ['A', 'B'], correct_index: 0, explanation: 'Giải thích A' },
+    ],
+    modules: [
+      {
+        id: 'M01',
+        questions: [{ id: 'Q01', stem: 'Câu hỏi JS gốc?', options: ['A', 'B'], correct_index: 0 }],
+        quiz_slides: [
+          {
+            quiz_slide_id: 'QS1',
+            questions: [{ id: 'Q01', stem: 'Câu hỏi JS gốc?', options: ['A', 'B'], correct_index: 0 }],
+          },
+        ],
+      },
+    ],
+  };
+  const jsContent = `window.COURSE_DATA = ${JSON.stringify(compositeData)};`;
+  const jsItems = extractQuizItemsFromFile('p1', 'data/course-data.js', jsContent, '.js');
+  assert.equal(jsItems.length, 1);
+  assert.equal(jsItems[0].editable, true);
+
+  jsItems[0].prompt = 'Câu hỏi JS đã sửa?';
+  jsItems[0].options[1].isCorrect = true;
+  jsItems[0].options[0].isCorrect = false;
+  const savedJs = saveQuizItemsToContent(jsContent, '.js', jsItems);
+  assert.equal(savedJs.saved, true);
+  const parsedAfterJs = JSON.parse(savedJs.updatedContent.replace('window.COURSE_DATA = ', '').replace(/;$/, ''));
+  assert.equal(parsedAfterJs.questions[0].stem, 'Câu hỏi JS đã sửa?');
+  assert.equal(parsedAfterJs.modules[0].questions[0].stem, 'Câu hỏi JS đã sửa?');
+  assert.equal(parsedAfterJs.modules[0].quiz_slides[0].questions[0].correct_index, 1);
+
+  // Mirror standalone JSON quiz edits into JS course-data
+  const standaloneQuizJson = JSON.stringify({
+    course_id: 'GT083',
+    questions: [{ id: 'Q01', stem: 'Câu hỏi từ quiz-20 đã đổi?', options: ['Đáp 1', 'Đáp 2'], correct_index: 1 }],
+  });
+  const standaloneItems = extractQuizItemsFromFile('p1', 'data/quiz-20.json', standaloneQuizJson, '.json');
+  const mirrored = mergeUpdatedQuestionsByIdIntoCourseData(savedJs.updatedContent, '.js', standaloneItems);
+  assert.equal(mirrored.changed, true);
+  const parsedAfterMirror = JSON.parse(mirrored.updatedContent.replace('window.COURSE_DATA = ', '').replace(/;$/, ''));
+  assert.equal(parsedAfterMirror.questions[0].stem, 'Câu hỏi từ quiz-20 đã đổi?');
+  assert.equal(parsedAfterMirror.modules[0].quiz_slides[0].questions[0].options[0], 'Đáp 1');
+});
+
+test('clearSlideTransformFields removes stale text override while keeping styles, and runtime matches LMS suffix page keys', () => {
+  const store = parseSlideOverrides('');
+  upsertSlideTransform(store, 'page:index.html', 'h1#title', {
+    textContent: 'Chữ cũ bị ghi đè',
+    styles: { color: '#006C99' },
+  });
+  const cleared = clearSlideTransformFields(store, 'page:index.html', 'h1#title', { clearText: true });
+  assert.equal(cleared, true);
+  assert.equal(store.slides['page:index.html'].transforms['h1#title'].textContent, undefined);
+  assert.equal(store.slides['page:index.html'].transforms['h1#title'].styles?.color, '#006C99');
+
+  const runtimeJs = buildStudioOverridesRuntimeJs(store);
+  assert.ok(runtimeJs.includes('function resolveSlideEntry'));
+  assert.ok(runtimeJs.includes("fullPath.slice(-(suffix.length + 1)) === '/' + suffix"));
+});
+
 

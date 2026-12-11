@@ -18,6 +18,7 @@ export const ValidatorConverterPanel: React.FC = () => {
   const {
     activeProject,
     setActiveProjectPayload,
+    flushPendingEditsBeforeExport,
     openProject,
     openFileInCodeEditor,
     setCenterTab,
@@ -74,6 +75,8 @@ export const ValidatorConverterPanel: React.FC = () => {
   const runValidation = async () => {
     setValidating(true);
     try {
+      const flush = await flushPendingEditsBeforeExport(proj.id);
+      if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi kiểm tra.');
       const res = await fetch(`/api/projects/${proj.id}/validate`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi chạy Validator');
@@ -92,6 +95,8 @@ export const ValidatorConverterPanel: React.FC = () => {
   const autoRepair = async () => {
     setValidating(true);
     try {
+      const flush = await flushPendingEditsBeforeExport(proj.id);
+      if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi sửa lỗi.');
       const res = await fetch(`/api/projects/${proj.id}/auto-repair`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Tự động sửa thất bại');
@@ -153,6 +158,11 @@ export const ValidatorConverterPanel: React.FC = () => {
   };
 
   const analyzeConversion = async () => {
+    const flush = await flushPendingEditsBeforeExport(proj.id);
+    if (!flush.ok) {
+      setNotice({ type: 'error', text: flush.error || 'Không thể lưu chỉnh sửa đang chờ.' });
+      return;
+    }
     const res = await fetch(`/api/projects/${proj.id}/convert/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -166,6 +176,8 @@ export const ValidatorConverterPanel: React.FC = () => {
   const executeConversion = async () => {
     setConverting(true);
     try {
+      const flush = await flushPendingEditsBeforeExport(proj.id);
+      if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi chuyển đổi.');
       const res = await fetch(`/api/projects/${proj.id}/convert/execute`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

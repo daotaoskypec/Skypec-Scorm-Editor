@@ -22,7 +22,7 @@ import {
   Underline,
   Upload,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore.ts';
+import { isVisualDraftDirty, useStudioStore } from '../../store/useStudioStore.ts';
 import { ButtonActionType } from '../../shared/types.ts';
 import { t } from '../../shared/locales.ts';
 import { flattenScos } from '../../core/manifest/manifestParser.ts';
@@ -49,6 +49,7 @@ export const RightInspector: React.FC = () => {
     setVisualSelection,
     updateVisualDraft,
     setVisualOriginalText,
+    commitVisualDraft,
     setActiveProjectPayload,
     reloadPlayer,
     runtimeValues,
@@ -177,7 +178,7 @@ export const RightInspector: React.FC = () => {
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi tải lên slide');
       setActiveProjectPayload(data.payload);
-      postToVisualSandbox({ type: 'SCORM_VISUAL_INSERT_PREVIEW', item: data.item });
+      postToVisualSandbox({ type: 'SCORM_VISUAL_INSERT_PREVIEW', sourceType: data.sourceType, item: data.item });
       setNotice({ type: 'success', text: `Đã tải ${file.name} lên slide hiện tại.` });
     } catch (e) {
       setNotice({ type: 'error', text: (e as Error).message });
@@ -389,17 +390,30 @@ export const RightInspector: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block font-medium mb-1">Nội dung chữ</label>
+                  <label className="block font-medium mb-1">
+                    Nội dung chữ
+                    {visualSelection.textEditable === false && (
+                      <span className="ml-1.5 text-[11px] font-normal text-[#B45309]">
+                        (Khối chứa nhiều phần tử con — nhấp trực tiếp vào dòng chữ/tiêu đề để sửa)
+                      </span>
+                    )}
+                  </label>
                   <textarea
                     rows={2}
-                    value={visualDraft.textContent}
+                    disabled={visualSelection.textEditable === false}
+                    value={visualSelection.textEditable === false ? '' : visualDraft.textContent}
+                    placeholder={
+                      visualSelection.textEditable === false
+                        ? 'Phần tử này đang bọc nhiều khối nội dung con. Hãy nhấp trực tiếp vào đoạn văn bản hoặc tiêu đề bên trong.'
+                        : undefined
+                    }
                     onChange={(e) => updateVisualDraft({ textContent: e.target.value })}
                     style={{
                       fontWeight: visualDraft.fontWeight,
                       fontStyle: visualDraft.fontStyle,
                       textDecoration: visualDraft.textDecoration,
                     }}
-                    className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                    className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                 </div>
 
@@ -872,11 +886,15 @@ export const RightInspector: React.FC = () => {
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => applyVisualPatch('update')}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
+                    onClick={() => void commitVisualDraft()}
+                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold cursor-pointer ${
+                      isVisualDraftDirty(visualDraft)
+                        ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
+                        : 'bg-[#006C99] text-white'
+                    }`}
                   >
                     <Save className="w-4 h-4" />
-                    <span>Lưu thay đổi</span>
+                    <span>{isVisualDraftDirty(visualDraft) ? 'Lưu thay đổi *' : 'Lưu thay đổi'}</span>
                   </button>
                   <button
                     type="button"

@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import { QuizItem, QuizQuestionType } from '../../shared/types.ts';
+import { parseJsDataAssignment } from '../editor/contentExtractor.ts';
 
 export interface StructuredQuizPayload {
   title?: string;
@@ -100,8 +101,10 @@ export function extractQuizItemsFromFile(
   content: string,
   ext: string
 ): QuizItem[] {
+  const lowerExt = ext.toLowerCase();
+
   // 1. Direct JSON quiz file (e.g. quiz.json, data/quiz-20.json, slide-review-questions.json)
-  if (ext === '.json') {
+  if (lowerExt === '.json') {
     try {
       const parsed = JSON.parse(content) as Record<string, unknown>;
       if (parsed && typeof parsed === 'object' && Array.isArray(parsed.questions)) {
@@ -120,7 +123,7 @@ export function extractQuizItemsFromFile(
                 : undefined,
             editable: !isCompositeCourseData,
             readOnlyReason: isCompositeCourseData
-              ? `Tệp ${filePath} chứa dữ liệu tổng hợp của khóa học (lý thuyết + bài tập). Hãy chỉnh sửa ở tệp quiz riêng hoặc trong tab Mã nguồn.`
+              ? `Tệp ${filePath} là bản sao JSON tổng hợp. Hãy chỉnh sửa câu hỏi ở tệp dữ liệu thực thi (.js) hoặc tệp quiz riêng.`
               : undefined,
           })
         );
@@ -147,8 +150,33 @@ export function extractQuizItemsFromFile(
     }
   }
 
+  // 1b. Course data assignment JS file (e.g. data/course-data.js: window.COURSE_DATA = {...};)
+  if (lowerExt === '.js') {
+    const jsParsed = parseJsDataAssignment(content);
+    if (jsParsed && jsParsed.parsed && typeof jsParsed.parsed === 'object') {
+      const parsed = jsParsed.parsed as Record<string, unknown>;
+      if (Array.isArray(parsed.questions)) {
+        const questions = parsed.questions as RawQuizQuestion[];
+        return questions.map((q, i) =>
+          normalizeQuizQuestion(q, i, projectId, filePath, {
+            maxAttempts: typeof parsed.maxAttempts === 'number' ? parsed.maxAttempts : undefined,
+            timeLimitSec: typeof parsed.timeLimitSec === 'number' ? parsed.timeLimitSec : undefined,
+            masteryScore:
+              typeof parsed.masteryScore === 'number'
+                ? parsed.masteryScore
+                : typeof parsed.pass_mark === 'number'
+                ? parsed.pass_mark
+                : undefined,
+            editable: true,
+          })
+        );
+      }
+    }
+    return [];
+  }
+
   // 2. HTML embedded JSON quiz (<script type="application/json" id="scorm-quiz-data">)
-  if (ext === '.html' || ext === '.htm') {
+  if (lowerExt === '.html' || lowerExt === '.htm') {
     const $ = cheerio.load(content);
     const jsonScript = $('script#scorm-quiz-data[type="application/json"]').html();
     if (jsonScript) {
@@ -191,6 +219,98 @@ export function extractQuizItemsFromFile(
   return [];
 }
 
+function applyQuizItemsToStructuredObject(
+  existing: Record<string, unknown>,
+  editableItems: QuizItem[],
+  quizSettings?: { masteryScore?: number; maxAttempts?: number; timeLimitSec?: number }
+): Record<string, unknown> {
+  const origQuestions = Array.isArray(existing.questions) ? (existing.questions as RawQuizQuestion[]) : [];
+  const usesSkypecStemSchema =
+    origQuestions.some((q) => typeof q.stem === 'string' || typeof q.correct_index === 'number') ||
+    'modules' in existing;
+
+  if (usesSkypecStemSchema) {
+    const origById = new Map<string, RawQuizQuestion>();
+    for (const oq of origQuestions) {
+      if (oq.id) origById.set(String(oq.id), oq);
+    }
+
+    const updatedQuestions = editableItems.map((q, idx) => {
+      const parsedId = q.id.includes('::') ? q.id.split('::').pop() || '' : q.id;
+      const orig = (parsedId && origById.get(parsedId)) || origQuestions[idx] || {};
+      const correctIndex = Math.max(
+        0,
+        q.options.findIndex((o) => o.isCorrect)
+      );
+      return {
+        ...orig,
+        id: orig.id || (parsedId && !parsedId.startsWith('q-') ? parsedId : `Q${String(idx + 1).padStart(2, '0')}`),
+        stem: q.prompt,
+        options: q.options.map((o) => o.text),
+        correct_index: correctIndex,
+        explanation: q.feedbackCorrect ?? orig.explanation ?? '',
+      };
+    });
+
+    existing.questions = updatedQuestions;
+    if ('selected_count' in existing) {
+      existing.selected_count = updatedQuestions.length;
+    }
+    if ('quiz_count' in existing) {
+      existing.quiz_count = updatedQuestions.length;
+    }
+    if (quizSettings?.masteryScore !== undefined && 'pass_mark' in existing) {
+      existing.pass_mark = quizSettings.masteryScore;
+    }
+
+    // Keep nested module.questions and module.quiz_slides[].questions synchronized by question id
+    const byId = new Map<string, Record<string, unknown>>();
+    for (const uq of updatedQuestions) {
+      if (uq.id) byId.set(String(uq.id), uq);
+    }
+    if (Array.isArray(existing.modules)) {
+      for (const mod of existing.modules as Array<Record<string, unknown>>) {
+        if (!mod || typeof mod !== 'object') continue;
+        if (Array.isArray(mod.questions)) {
+          mod.questions = (mod.questions as Array<Record<string, unknown>>).map((mq) => {
+            const matched = mq?.id ? byId.get(String(mq.id)) : undefined;
+            return matched ? { ...mq, ...matched } : mq;
+          });
+        }
+        if (Array.isArray(mod.quiz_slides)) {
+          for (const qs of mod.quiz_slides as Array<Record<string, unknown>>) {
+            if (qs && typeof qs === 'object' && Array.isArray(qs.questions)) {
+              qs.questions = (qs.questions as Array<Record<string, unknown>>).map((qq) => {
+                const matched = qq?.id ? byId.get(String(qq.id)) : undefined;
+                return matched ? { ...qq, ...matched } : qq;
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return existing;
+  }
+
+  return {
+    ...existing,
+    masteryScore: quizSettings?.masteryScore ?? editableItems[0]?.masteryScore ?? (existing.masteryScore as number | undefined) ?? 80,
+    maxAttempts: quizSettings?.maxAttempts ?? editableItems[0]?.maxAttempts ?? (existing.maxAttempts as number | undefined) ?? 3,
+    timeLimitSec: quizSettings?.timeLimitSec ?? editableItems[0]?.timeLimitSec ?? (existing.timeLimitSec as number | undefined) ?? 600,
+    questions: editableItems.map((q) => ({
+      id: q.id.includes('::') ? q.id.split('::').pop() || q.id : q.id,
+      type: q.questionType,
+      prompt: q.prompt,
+      points: q.points,
+      options: q.options,
+      correctAnswerText: q.correctAnswerText,
+      feedbackCorrect: q.feedbackCorrect,
+      feedbackIncorrect: q.feedbackIncorrect,
+    })),
+  };
+}
+
 export function saveQuizItemsToContent(
   fileContent: string,
   ext: string,
@@ -198,6 +318,7 @@ export function saveQuizItemsToContent(
   quizSettings?: { masteryScore?: number; maxAttempts?: number; timeLimitSec?: number }
 ): { updatedContent: string; saved: boolean } {
   const editableItems = updatedItems.filter((q) => q.editable);
+  const lowerExt = ext.toLowerCase();
 
   const buildStandardPayload = (): StructuredQuizPayload => ({
     masteryScore: quizSettings?.masteryScore ?? editableItems[0]?.masteryScore ?? 80,
@@ -215,42 +336,11 @@ export function saveQuizItemsToContent(
     })),
   });
 
-  if (ext === '.json') {
+  if (lowerExt === '.json') {
     try {
       const existing = JSON.parse(fileContent) as Record<string, unknown>;
       if (existing && typeof existing === 'object' && Array.isArray(existing.questions)) {
-        const origQuestions = existing.questions as RawQuizQuestion[];
-        const usesSkypecStemSchema = origQuestions.some(
-          (q) => typeof q.stem === 'string' || typeof q.correct_index === 'number'
-        );
-        if (usesSkypecStemSchema) {
-          existing.questions = editableItems.map((q, idx) => {
-            const orig = origQuestions[idx] ?? {};
-            const correctIndex = Math.max(
-              0,
-              q.options.findIndex((o) => o.isCorrect)
-            );
-            return {
-              ...orig,
-              id: orig.id || `Q${String(idx + 1).padStart(2, '0')}`,
-              stem: q.prompt,
-              options: q.options.map((o) => o.text),
-              correct_index: correctIndex,
-              explanation: q.feedbackCorrect ?? orig.explanation ?? '',
-            };
-          });
-          if ('selected_count' in existing) {
-            existing.selected_count = editableItems.length;
-          }
-          return {
-            updatedContent: JSON.stringify(existing, null, 2),
-            saved: true,
-          };
-        }
-        const merged = {
-          ...existing,
-          ...buildStandardPayload(),
-        };
+        const merged = applyQuizItemsToStructuredObject(existing, editableItems, quizSettings);
         return {
           updatedContent: JSON.stringify(merged, null, 2),
           saved: true,
@@ -265,7 +355,22 @@ export function saveQuizItemsToContent(
     };
   }
 
-  if (ext === '.html' || ext === '.htm') {
+  if (lowerExt === '.js') {
+    const jsParsed = parseJsDataAssignment(fileContent);
+    if (jsParsed && jsParsed.parsed && typeof jsParsed.parsed === 'object') {
+      const existing = jsParsed.parsed as Record<string, unknown>;
+      if (Array.isArray(existing.questions)) {
+        const merged = applyQuizItemsToStructuredObject(existing, editableItems, quizSettings);
+        return {
+          updatedContent: `${jsParsed.prefix}${JSON.stringify(merged)}${jsParsed.suffix || ';'}`,
+          saved: true,
+        };
+      }
+    }
+    return { updatedContent: fileContent, saved: false };
+  }
+
+  if (lowerExt === '.html' || lowerExt === '.htm') {
     const $ = cheerio.load(fileContent, { xml: false });
     const $script = $('script#scorm-quiz-data[type="application/json"]');
     if ($script.length > 0) {
@@ -275,4 +380,98 @@ export function saveQuizItemsToContent(
   }
 
   return { updatedContent: fileContent, saved: false };
+}
+
+/**
+ * Mirrors matching-ID quiz edits (e.g. from data/quiz-20.json) into sibling composite course data (.js/.json)
+ * without removing other questions that live only in the composite course bank.
+ */
+export function mergeUpdatedQuestionsByIdIntoCourseData(
+  courseContent: string,
+  ext: string,
+  updatedItems: QuizItem[]
+): { updatedContent: string; changed: boolean } {
+  const lowerExt = ext.toLowerCase();
+  let root: Record<string, unknown> | null = null;
+  let jsWrap: { prefix: string; suffix: string } | null = null;
+
+  if (lowerExt === '.json') {
+    try {
+      root = JSON.parse(courseContent) as Record<string, unknown>;
+    } catch {
+      return { updatedContent: courseContent, changed: false };
+    }
+  } else if (lowerExt === '.js') {
+    const parsed = parseJsDataAssignment(courseContent);
+    if (!parsed || !parsed.parsed || typeof parsed.parsed !== 'object') {
+      return { updatedContent: courseContent, changed: false };
+    }
+    root = parsed.parsed as Record<string, unknown>;
+    jsWrap = { prefix: parsed.prefix, suffix: parsed.suffix };
+  } else {
+    return { updatedContent: courseContent, changed: false };
+  }
+
+  if (!root || !Array.isArray(root.questions)) {
+    return { updatedContent: courseContent, changed: false };
+  }
+
+  const byId = new Map<string, QuizItem>();
+  for (const item of updatedItems) {
+    const qid = item.id.includes('::') ? item.id.split('::').pop() || item.id : item.id;
+    if (qid) byId.set(qid, item);
+  }
+
+  let changed = false;
+  const patchQuestionObj = (q: Record<string, unknown>) => {
+    const id = q.id ? String(q.id) : '';
+    const upd = id ? byId.get(id) : undefined;
+    if (!upd) return q;
+    changed = true;
+    const correctIndex = Math.max(
+      0,
+      upd.options.findIndex((o) => o.isCorrect)
+    );
+    if (typeof q.stem === 'string' || typeof q.correct_index === 'number') {
+      return {
+        ...q,
+        stem: upd.prompt,
+        options: upd.options.map((o) => o.text),
+        correct_index: correctIndex,
+        explanation: upd.feedbackCorrect ?? q.explanation ?? '',
+      };
+    }
+    return {
+      ...q,
+      prompt: upd.prompt,
+      type: upd.questionType,
+      points: upd.points,
+      options: upd.options,
+      feedbackCorrect: upd.feedbackCorrect,
+      feedbackIncorrect: upd.feedbackIncorrect,
+    };
+  };
+
+  root.questions = (root.questions as Array<Record<string, unknown>>).map(patchQuestionObj);
+  if (Array.isArray(root.modules)) {
+    for (const mod of root.modules as Array<Record<string, unknown>>) {
+      if (!mod || typeof mod !== 'object') continue;
+      if (Array.isArray(mod.questions)) {
+        mod.questions = (mod.questions as Array<Record<string, unknown>>).map(patchQuestionObj);
+      }
+      if (Array.isArray(mod.quiz_slides)) {
+        for (const qs of mod.quiz_slides as Array<Record<string, unknown>>) {
+          if (qs && typeof qs === 'object' && Array.isArray(qs.questions)) {
+            qs.questions = (qs.questions as Array<Record<string, unknown>>).map(patchQuestionObj);
+          }
+        }
+      }
+    }
+  }
+
+  if (!changed) return { updatedContent: courseContent, changed: false };
+  const updatedContent = jsWrap
+    ? `${jsWrap.prefix}${JSON.stringify(root)}${jsWrap.suffix || ';'}`
+    : JSON.stringify(root, null, 2);
+  return { updatedContent, changed: true };
 }

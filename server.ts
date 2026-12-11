@@ -24,12 +24,15 @@ import {
   syncManifestFilesWithWorkspace,
 } from './src/core/manifest/manifestParser.ts';
 import {
+  applyDynamicTextPatchToContent,
+  applyTextEditsToDataFile,
   applyTextEditsToHtml,
   applyVisualPatchToHtml,
 } from './src/core/editor/contentExtractor.ts';
 import {
   appendSlideInsertion,
   buildStudioOverridesRuntimeJs,
+  clearSlideTransformFields,
   deleteSlideElement,
   duplicateSlideElement,
   ensureHtmlIncludesOverridesScript,
@@ -41,7 +44,10 @@ import {
   SlideOverridesStore,
   upsertSlideTransform,
 } from './src/core/editor/slideOverrides.ts';
-import { saveQuizItemsToContent } from './src/core/quiz/quizEngine.ts';
+import {
+  mergeUpdatedQuestionsByIdIntoCourseData,
+  saveQuizItemsToContent,
+} from './src/core/quiz/quizEngine.ts';
 import { runScormValidation } from './src/core/validator/scormValidator.ts';
 import {
   analyzeConversionCompatibility,
@@ -699,14 +705,115 @@ async function startServer() {
         byFile.get(e.filePath)!.push(e);
       }
       const warnings: string[] = [];
+      const siblingMirrorQueue: Array<{ sourcePath: string; originalText: string; newText: string }> = [];
+      const overridesJsonPath = resolveConfinedPath(proj.workspacePath, 'studio-overrides.json');
+      const hasOverridesFile = fs.existsSync(overridesJsonPath);
+      const store = hasOverridesFile ? loadSlideOverrides(proj.workspacePath) : { version: 1 as const, slides: {} };
+      let storeModified = false;
+
       for (const [filePath, fileEdits] of byFile.entries()) {
         const target = resolveConfinedPath(proj.workspacePath, filePath);
-        if (!fs.existsSync(target)) continue;
-        const html = fs.readFileSync(target, 'utf8');
-        const applied = applyTextEditsToHtml(html, fileEdits);
-        fs.writeFileSync(target, applied.updatedHtml, 'utf8');
-        warnings.push(...applied.warnings);
+        if (!fs.existsSync(target)) {
+          warnings.push(`Không tìm thấy tệp nguồn: ${filePath}`);
+          continue;
+        }
+        const ext = path.extname(filePath).toLowerCase();
+        const content = fs.readFileSync(target, 'utf8');
+        if (ext === '.json' || ext === '.js') {
+          const applied = applyTextEditsToDataFile(content, ext, fileEdits);
+          if (applied.appliedCount > 0) {
+            fs.writeFileSync(target, applied.updatedContent, 'utf8');
+            for (const fe of fileEdits) {
+              siblingMirrorQueue.push({
+                sourcePath: filePath,
+                originalText: fe.originalText,
+                newText: fe.newText,
+              });
+            }
+          }
+          warnings.push(...applied.warnings);
+        } else {
+          const applied = applyTextEditsToHtml(content, fileEdits);
+          if (applied.appliedCount > 0) {
+            fs.writeFileSync(target, applied.updatedHtml, 'utf8');
+            if (hasOverridesFile) {
+              const baseHtml = path.posix.basename(filePath);
+              for (const fe of fileEdits) {
+                for (const key of [`page:${filePath}`, `${baseHtml}#welcome`]) {
+                  if (clearSlideTransformFields(store, key, fe.selector, { clearText: true })) {
+                    storeModified = true;
+                  }
+                }
+              }
+            }
+          }
+          warnings.push(...applied.warnings);
+        }
       }
+
+      if (siblingMirrorQueue.length > 0) {
+        const skipMirrorFiles = new Set([
+          'studio-overrides.json',
+          'audio-manifest.json',
+          'package.json',
+          'package-lock.json',
+          'tsconfig.json',
+          'manifest.json',
+        ]);
+        const allFiles = db.listProjectFiles(proj.id);
+        for (const wf of allFiles) {
+          if (wf.isDirectory) continue;
+          const wfExt = wf.ext.toLowerCase();
+          if (wfExt !== '.json' && wfExt !== '.js') continue;
+          if (skipMirrorFiles.has(path.posix.basename(wf.relPath).toLowerCase())) continue;
+          const editsForSibling = siblingMirrorQueue.filter((q) => q.sourcePath !== wf.relPath);
+          if (editsForSibling.length === 0) continue;
+          try {
+            const wfFull = resolveConfinedPath(proj.workspacePath, wf.relPath);
+            if (!fs.existsSync(wfFull) || fs.statSync(wfFull).size > 5 * 1024 * 1024) continue;
+            let raw = fs.readFileSync(wfFull, 'utf8');
+            let changed = false;
+            for (const item of editsForSibling) {
+              const resDyn = applyDynamicTextPatchToContent(raw, wfExt, item.originalText, item.newText);
+              if (resDyn.applied) {
+                raw = resDyn.updatedContent;
+                changed = true;
+              }
+            }
+            if (changed) {
+              fs.writeFileSync(wfFull, raw, 'utf8');
+            }
+          } catch {
+            // Skip unreadable sibling data file
+          }
+        }
+
+        if (hasOverridesFile) {
+          const origSet = new Set(
+            siblingMirrorQueue.map((q) => q.originalText.replace(/\s+/g, ' ').trim()).filter(Boolean)
+          );
+          for (const [sKey, entry] of Object.entries(store.slides)) {
+            if (!sKey.startsWith('slide:')) continue;
+            for (const [sel, tr] of Object.entries(entry.transforms || {})) {
+              if (typeof tr.textContent === 'string' && origSet.has(tr.textContent.replace(/\s+/g, ' ').trim())) {
+                if (clearSlideTransformFields(store, sKey, sel, { clearText: true })) {
+                  storeModified = true;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (storeModified && hasOverridesFile) {
+        fs.writeFileSync(overridesJsonPath, JSON.stringify(store, null, 2), 'utf8');
+        fs.writeFileSync(
+          resolveConfinedPath(proj.workspacePath, 'studio-overrides.js'),
+          buildStudioOverridesRuntimeJs(store),
+          'utf8'
+        );
+      }
+
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -806,20 +913,41 @@ async function startServer() {
       const target = resolveConfinedPath(proj.workspacePath, cleanHtmlPath);
       const html = fs.readFileSync(target, 'utf8');
       const effectiveSlideKey = slideKey || `page:${cleanHtmlPath}`;
-      const isDynamicSlide =
-        effectiveSlideKey.startsWith('slide:') ||
-        effectiveSlideKey.includes('#welcome');
+      const isDynamicSlide = effectiveSlideKey.startsWith('slide:');
+      const action = patch.action || 'update';
 
-      // For static multi-page HTML (not dynamic SPA slide & not a runtime insertion), patch HTML directly
+      // For static HTML pages and static #welcome sections inside HTML files, patch HTML directly first
       if (!isDynamicSlide) {
         const result = applyVisualPatchToHtml(html, patch);
         if (result.applied) {
           fs.writeFileSync(target, result.updatedHtml, 'utf8');
           const hasButtonAction =
-            (patch.action === 'insert' && patch.insertSpec?.buttonAction && patch.insertSpec.buttonAction.type !== 'none') ||
+            (action === 'insert' && patch.insertSpec?.buttonAction && patch.insertSpec.buttonAction.type !== 'none') ||
             (patch.buttonAction && patch.buttonAction.type !== 'none');
-          if (hasButtonAction) {
-            persistSlideOverrides(proj, loadSlideOverrides(proj.workspacePath), cleanHtmlPath);
+          const overridesJsonPath = resolveConfinedPath(proj.workspacePath, 'studio-overrides.json');
+          const store = fs.existsSync(overridesJsonPath) ? loadSlideOverrides(proj.workspacePath) : null;
+          let clearedOverride = false;
+          if (store && (action === 'update' || action === 'delete')) {
+            const candidateKeys = Array.from(
+              new Set([effectiveSlideKey, `page:${cleanHtmlPath}`, `${path.posix.basename(cleanHtmlPath)}#welcome`])
+            );
+            for (const k of candidateKeys) {
+              if (
+                clearSlideTransformFields(store, k, patch.selector, {
+                  clearText: action === 'update' && patch.textContent !== undefined,
+                  clearAll: action === 'delete',
+                })
+              ) {
+                clearedOverride = true;
+              }
+            }
+          }
+          if (hasButtonAction || clearedOverride) {
+            persistSlideOverrides(
+              proj,
+              store ?? loadSlideOverrides(proj.workspacePath),
+              cleanHtmlPath
+            );
           }
           indexWorkspaceToDb({
             db,
@@ -834,30 +962,53 @@ async function startServer() {
         }
       }
 
-      // Dynamic SPA slide or non-static HTML element:
-      const action = patch.action || 'update';
-      let dynamicDataUpdatedFiles: string[] = [];
-
-      // Also check static welcome HTML updates if updating text/styles on a static welcome node
-      if (action === 'update' && !isDynamicSlide && !patch.selector.startsWith('[data-studio-insert-id=')) {
-        const htmlAttempt = applyVisualPatchToHtml(html, patch);
-        if (htmlAttempt.applied) {
-          fs.writeFileSync(target, htmlAttempt.updatedHtml, 'utf8');
-          indexWorkspaceToDb({
-            db,
-            projectId: proj.id,
-            name: proj.name,
-            workspacePath: proj.workspacePath,
-            backupZipPath: proj.backupZipPath,
-            sourceType: proj.sourceType,
-          });
-          res.json({ applied: true, sourceType: 'html', payload: loadFullProjectPayload(proj.id) });
-          return;
+      // Dynamic SPA slide (or runtime-override fallback when selector is not static HTML):
+      const dynamicDataUpdatedFiles: string[] = [];
+      if (
+        action === 'update' &&
+        typeof patch.textContent === 'string' &&
+        originalText &&
+        originalText.replace(/\s+/g, ' ').trim() !== patch.textContent.replace(/\s+/g, ' ').trim() &&
+        !patch.selector.startsWith('[data-studio-insert-id=')
+      ) {
+        const skipDataFiles = new Set([
+          'studio-overrides.json',
+          'audio-manifest.json',
+          'package.json',
+          'package-lock.json',
+          'tsconfig.json',
+          'manifest.json',
+        ]);
+        const workspaceFiles = db.listProjectFiles(proj.id);
+        for (const wf of workspaceFiles) {
+          if (wf.isDirectory) continue;
+          const wfExt = wf.ext.toLowerCase();
+          if (wfExt !== '.json' && wfExt !== '.js') continue;
+          if (skipDataFiles.has(path.posix.basename(wf.relPath).toLowerCase())) continue;
+          try {
+            const wfFull = resolveConfinedPath(proj.workspacePath, wf.relPath);
+            if (!fs.existsSync(wfFull) || fs.statSync(wfFull).size > 5 * 1024 * 1024) continue;
+            const rawData = fs.readFileSync(wfFull, 'utf8');
+            const patched = applyDynamicTextPatchToContent(rawData, wfExt, originalText, patch.textContent);
+            if (patched.applied) {
+              fs.writeFileSync(wfFull, patched.updatedContent, 'utf8');
+              dynamicDataUpdatedFiles.push(wf.relPath);
+            }
+          } catch {
+            // Skip non-data or unreadable files
+          }
         }
       }
 
       const store = loadSlideOverrides(proj.workspacePath);
       let appliedOverride = false;
+      let clearedStaleOverride = false;
+
+      if (dynamicDataUpdatedFiles.length > 0) {
+        clearedStaleOverride = clearSlideTransformFields(store, effectiveSlideKey, patch.selector, {
+          clearText: true,
+        });
+      }
 
       if (action === 'insert' && patch.insertSpec) {
         const safeAction = patch.insertSpec.buttonAction ? sanitizeButtonAction(patch.insertSpec.buttonAction) : undefined;
@@ -928,7 +1079,7 @@ async function startServer() {
         }
       }
 
-      if (appliedOverride) {
+      if (appliedOverride || clearedStaleOverride) {
         persistSlideOverrides(proj, store, cleanHtmlPath);
       }
 
@@ -1058,12 +1209,9 @@ async function startServer() {
         styles: defaultStyles,
       };
 
-      const isDynamicSlide = slideKey.startsWith('slide:') || slideKey.includes('#welcome');
-      if (isDynamicSlide) {
-        const store = loadSlideOverrides(proj.workspacePath);
-        appendSlideInsertion(store, slideKey, item);
-        persistSlideOverrides(proj, store, filePath, [newRelPath]);
-      } else {
+      const isDynamicSlide = slideKey.startsWith('slide:');
+      let insertedIntoHtml = false;
+      if (!isDynamicSlide) {
         const htmlTarget = resolveConfinedPath(proj.workspacePath, filePath);
         if (fs.existsSync(htmlTarget)) {
           const rawHtml = fs.readFileSync(htmlTarget, 'utf8');
@@ -1074,9 +1222,16 @@ async function startServer() {
           });
           if (resHtml.applied) {
             fs.writeFileSync(htmlTarget, resHtml.updatedHtml, 'utf8');
+            insertedIntoHtml = true;
           }
         }
+      }
+      if (insertedIntoHtml) {
         registerFilesInManifest(proj, [newRelPath]);
+      } else {
+        const store = loadSlideOverrides(proj.workspacePath);
+        appendSlideInsertion(store, slideKey, item);
+        persistSlideOverrides(proj, store, filePath, [newRelPath]);
       }
 
       indexWorkspaceToDb({
@@ -1090,6 +1245,7 @@ async function startServer() {
       res.json({
         ok: true,
         mode: 'insert',
+        sourceType: insertedIntoHtml ? 'html' : 'slide-overrides',
         relPath: newRelPath,
         src: srcForHtml,
         item,
@@ -1114,9 +1270,30 @@ async function startServer() {
       const content = fs.readFileSync(target, 'utf8');
       const saved = saveQuizItemsToContent(content, ext, items, settings);
       if (!saved.saved) {
-        return res.status(400).json({ error: 'Tệp bài kiểm tra không chứa cấu trúc JSON có thể ghi trực tiếp.' });
+        return res.status(400).json({ error: 'Tệp bài kiểm tra không chứa cấu trúc JSON/JS có thể ghi trực tiếp.' });
       }
       fs.writeFileSync(target, saved.updatedContent, 'utf8');
+
+      // Mirror matching-ID quiz edits into sibling course/quiz files (e.g. quiz-20.json <-> course-data.js)
+      const skipSibling = new Set(['studio-overrides.json', 'audio-manifest.json', 'package.json', 'manifest.json']);
+      for (const wf of db.listProjectFiles(proj.id)) {
+        if (wf.isDirectory || wf.relPath === filePath) continue;
+        const wfExt = wf.ext.toLowerCase();
+        if (wfExt !== '.json' && wfExt !== '.js') continue;
+        if (skipSibling.has(path.posix.basename(wf.relPath).toLowerCase())) continue;
+        try {
+          const wfFull = resolveConfinedPath(proj.workspacePath, wf.relPath);
+          if (!fs.existsSync(wfFull) || fs.statSync(wfFull).size > 5 * 1024 * 1024) continue;
+          const sibRaw = fs.readFileSync(wfFull, 'utf8');
+          const mirrored = mergeUpdatedQuestionsByIdIntoCourseData(sibRaw, wfExt, items);
+          if (mirrored.changed) {
+            fs.writeFileSync(wfFull, mirrored.updatedContent, 'utf8');
+          }
+        } catch {
+          // Ignore unreadable sibling file
+        }
+      }
+
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -1920,6 +2097,15 @@ async function startServer() {
   window.addEventListener("blur",function(){finishDrag(true);});
   document.addEventListener("keydown",function(e){if(e.key==="Escape" && dragState) finishDrag(true);});
 
+  function hasBlockChildren(el) {
+    if (!el || !el.children) return false;
+    var blockTags = {DIV:1,P:1,H1:1,H2:1,H3:1,H4:1,H5:1,H6:1,UL:1,OL:1,LI:1,TABLE:1,THEAD:1,TBODY:1,TR:1,TD:1,TH:1,SECTION:1,ARTICLE:1,ASIDE:1,HEADER:1,FOOTER:1,MAIN:1,NAV:1,FIGURE:1,FIGCAPTION:1,BLOCKQUOTE:1,PRE:1,FORM:1,SELECT:1,TEXTAREA:1,VIDEO:1,AUDIO:1,IFRAME:1,BUTTON:1};
+    for (var i = 0; i < el.children.length; i++) {
+      if (blockTags[el.children[i].tagName]) return true;
+    }
+    return false;
+  }
+
   function selectDomElement(el) {
     if (!el || el === document.body || el === document.documentElement) return;
     if (el.closest && el.closest('[data-scorm-ui="1"]')) return;
@@ -1940,13 +2126,15 @@ async function startServer() {
     if (attrs["data-studio-action"]) {
       try { parsedAction = JSON.parse(attrs["data-studio-action"]); } catch (e) {}
     }
+    var canEditText = !hasBlockChildren(el);
     window.parent.postMessage({
       type: "SCORM_VISUAL_SELECT",
       payload: {
         selector: selector,
         filePath: relHtmlPath || undefined,
         tagName: el.tagName.toLowerCase(),
-        textContent: el.children.length === 0 ? el.textContent : "",
+        textContent: canEditText ? el.textContent : "",
+        textEditable: canEditText,
         styles: {
           color: cs.color,
           backgroundColor: cs.backgroundColor,
@@ -2164,7 +2352,7 @@ async function startServer() {
       var info = detectCurrentSlideInfo();
       var container = info.containerEl;
       if (container) {
-        if (info.slideKey && window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.upsertInsertion) {
+        if (((info.slideKey && info.slideKey.indexOf("slide:") === 0) || ev.data.sourceType === "slide-overrides") && window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.upsertInsertion) {
           window.__SCORM_STUDIO_OVERRIDES__.upsertInsertion(info.slideKey, item);
         }
         if (item.id && document.querySelector('[data-studio-insert-id="' + item.id + '"]')) return;
@@ -2211,7 +2399,7 @@ async function startServer() {
           newEl.textContent = item.textContent || "Đoạn văn bản mới";
         }
         if (item.id) newEl.setAttribute("data-studio-insert-id", item.id);
-        if (info.slideKey && (info.slideKey.indexOf("slide:") === 0 || info.slideKey.indexOf("#welcome") !== -1)) {
+        if ((info.slideKey && info.slideKey.indexOf("slide:") === 0) || ev.data.sourceType === "slide-overrides") {
           newEl.setAttribute("data-studio-runtime-insert", "1");
         }
         var stMap = item.styles || {};
@@ -2281,7 +2469,7 @@ async function startServer() {
     var p = ev.data.payload || {};
     if (dragState || p.selector !== buildDomSelectorSafe(selectedEl)) return;
     if (typeof p.textContent !== "string" && !p.buttonAction && !Object.keys(p.styles || {}).length) return;
-    if (typeof p.textContent === "string" && selectedEl.children.length === 0) {
+    if (typeof p.textContent === "string" && !hasBlockChildren(selectedEl)) {
       selectedEl.textContent = p.textContent;
     }
     if (p.buttonAction && typeof p.buttonAction === "object") {

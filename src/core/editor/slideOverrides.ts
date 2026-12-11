@@ -194,6 +194,39 @@ export function deleteSlideElement(
   return store;
 }
 
+export function clearSlideTransformFields(
+  store: SlideOverridesStore,
+  slideKey: string,
+  selector: string,
+  options: { clearText?: boolean; clearAll?: boolean } = {}
+): boolean {
+  const entry = store.slides[slideKey];
+  if (!entry) return false;
+  let changed = false;
+  if (options.clearAll) {
+    if (entry.transforms[selector]) {
+      delete entry.transforms[selector];
+      changed = true;
+    }
+    const nextDeletions = entry.deletions.filter((s) => s !== selector);
+    if (nextDeletions.length !== entry.deletions.length) {
+      entry.deletions = nextDeletions;
+      changed = true;
+    }
+    return changed;
+  }
+  const existing = entry.transforms[selector];
+  if (existing && options.clearText && existing.textContent !== undefined) {
+    delete existing.textContent;
+    changed = true;
+    const hasStyles = existing.styles && Object.keys(existing.styles).length > 0;
+    if (!hasStyles && !existing.buttonAction) {
+      delete entry.transforms[selector];
+    }
+  }
+  return changed;
+}
+
 export function recordSlideMoveOrder(
   store: SlideOverridesStore,
   slideKey: string,
@@ -236,6 +269,37 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
   'use strict';
   var STORE = ${serialized};
   var isApplying = false;
+
+  function hasBlockChildren(el) {
+    if (!el || !el.children) return false;
+    var blockTags = {DIV:1,P:1,H1:1,H2:1,H3:1,H4:1,H5:1,H6:1,UL:1,OL:1,LI:1,TABLE:1,THEAD:1,TBODY:1,TR:1,TD:1,TH:1,SECTION:1,ARTICLE:1,ASIDE:1,HEADER:1,FOOTER:1,MAIN:1,NAV:1,FIGURE:1,FIGCAPTION:1,BLOCKQUOTE:1,PRE:1,FORM:1,SELECT:1,TEXTAREA:1,VIDEO:1,AUDIO:1,IFRAME:1,BUTTON:1};
+    for (var i = 0; i < el.children.length; i++) {
+      if (blockTags[el.children[i].tagName]) return true;
+    }
+    return false;
+  }
+
+  function resolveSlideEntry(key) {
+    if (!STORE.slides || !key) return null;
+    if (STORE.slides[key]) return STORE.slides[key];
+    if (key.indexOf('page:') === 0) {
+      var fullPath = key.slice(5);
+      var bestKey = null;
+      var bestLen = 0;
+      for (var k in STORE.slides) {
+        if (!Object.prototype.hasOwnProperty.call(STORE.slides, k) || k.indexOf('page:') !== 0) continue;
+        var suffix = k.slice(5);
+        if (fullPath === suffix || fullPath.slice(-(suffix.length + 1)) === '/' + suffix) {
+          if (suffix.length > bestLen) {
+            bestLen = suffix.length;
+            bestKey = k;
+          }
+        }
+      }
+      if (bestKey) return STORE.slides[bestKey];
+    }
+    return null;
+  }
 
   function isVisibleNode(el) {
     if (!el) return false;
@@ -627,7 +691,7 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
     isApplying = true;
     try {
       var key = detectSlideKey();
-      var entry = STORE.slides && STORE.slides[key];
+      var entry = resolveSlideEntry(key);
 
       // Remove runtime-inserted nodes that belong to other dynamic slides (never touch static HTML nodes)
       var existingInserted = document.querySelectorAll('[data-studio-runtime-insert="1"]');
@@ -654,7 +718,7 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
             insertIntoContainer(container, createInsertedNode(item), item.afterSelector);
           }
         } else {
-          if (typeof item.textContent === 'string' && existing.children.length === 0) {
+          if (typeof item.textContent === 'string' && !hasBlockChildren(existing)) {
             if (existing.textContent !== item.textContent) existing.textContent = item.textContent;
           }
           if (item.buttonAction) applyButtonActionAttr(existing, item.buttonAction);
@@ -691,7 +755,7 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
         var patch = transforms[sel];
         var target = document.querySelector(sel);
         if (!target) continue;
-        if (typeof patch.textContent === 'string' && target.children.length === 0) {
+        if (typeof patch.textContent === 'string' && !hasBlockChildren(target)) {
           if (target.textContent !== patch.textContent) target.textContent = patch.textContent;
         }
         if (patch.buttonAction) applyButtonActionAttr(target, patch.buttonAction);

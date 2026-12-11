@@ -25,16 +25,18 @@ function formatBytes(bytes: number): string {
 }
 
 export const TextContentPanel: React.FC = () => {
-  const { activeProject, setActiveProjectPayload, reloadPlayer, setNotice } = useStudioStore();
-  const [edits, setEdits] = useState<Record<string, string>>({});
+  const {
+    activeProject,
+    textDrafts,
+    setTextDraft,
+    setTextDraftsBatch,
+    saveTextDrafts,
+    setNotice,
+  } = useStudioStore();
   const [filter, setFilter] = useState('');
   const [findText, setFindText] = useState('');
   const [replaceText, setReplaceText] = useState('');
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    setEdits({});
-  }, [activeProject?.project.id]);
 
   if (!activeProject) return null;
   const proj = activeProject.project;
@@ -46,9 +48,13 @@ export const TextContentPanel: React.FC = () => {
       s.filePath.toLowerCase().includes(filter.toLowerCase())
   );
 
+  const dirtyCount = activeProject.textSegments.filter(
+    (s) => textDrafts[s.id] !== undefined && textDrafts[s.id] !== s.currentText
+  ).length;
+
   const handleReplacePreview = () => {
     if (!findText) return;
-    const next = { ...edits };
+    const next = { ...textDrafts };
     let count = 0;
     for (const seg of segments) {
       const curr = next[seg.id] ?? seg.currentText;
@@ -57,45 +63,19 @@ export const TextContentPanel: React.FC = () => {
         count += 1;
       }
     }
-    setEdits(next);
-    setNotice({ type: 'info', text: `Đã cập nhật bản nháp cho ${count} đoạn văn bản. Nhấn "Lưu tất cả" để ghi vào tệp nguồn.` });
+    setTextDraftsBatch(next);
+    setNotice({ type: 'info', text: `Đã cập nhật bản nháp cho ${count} đoạn văn bản. Nhấn "Lưu tất cả thay đổi" để ghi vào tệp nguồn.` });
   };
 
   const handleSaveAll = async () => {
-    const payloadEdits = activeProject.textSegments
-      .filter((s) => edits[s.id] !== undefined && edits[s.id] !== s.currentText)
-      .map((s) => ({
-        filePath: s.filePath,
-        selector: s.selector,
-        originalText: s.currentText,
-        newText: edits[s.id],
-      }));
-
-    if (payloadEdits.length === 0) {
+    if (dirtyCount === 0) {
       setNotice({ type: 'info', text: 'Chưa có thay đổi văn bản nào cần lưu.' });
       return;
     }
 
     setSaving(true);
     try {
-      const res = await fetch(`/api/projects/${proj.id}/text-edits`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ edits: payloadEdits }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi lưu văn bản');
-      setActiveProjectPayload(data.payload);
-      setEdits({});
-      reloadPlayer();
-      setNotice({
-        type: 'success',
-        text: `Đã ghi ${payloadEdits.length} đoạn văn bản vào mã nguồn HTML.${
-          data.warnings?.length ? ` Cảnh báo: ${data.warnings.join('; ')}` : ''
-        }`,
-      });
-    } catch (e) {
-      setNotice({ type: 'error', text: (e as Error).message });
+      await saveTextDrafts();
     } finally {
       setSaving(false);
     }
@@ -110,7 +90,7 @@ export const TextContentPanel: React.FC = () => {
           `"${s.filePath}"`,
           `"${s.selector.replace(/"/g, '""')}"`,
           `"${s.originalText.replace(/"/g, '""')}"`,
-          `"${(edits[s.id] ?? s.currentText).replace(/"/g, '""')}"`,
+          `"${(textDrafts[s.id] ?? s.currentText).replace(/"/g, '""')}"`,
         ].join(',')
       ),
     ].join('\n');
@@ -168,10 +148,20 @@ export const TextContentPanel: React.FC = () => {
             type="button"
             disabled={saving}
             onClick={handleSaveAll}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer"
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold cursor-pointer disabled:opacity-50 ${
+              dirtyCount > 0
+                ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
+                : 'bg-[#006C99] hover:bg-[#00587D] text-white'
+            }`}
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Đang ghi...' : 'Lưu tất cả vào HTML'}</span>
+            <span>
+              {saving
+                ? 'Đang ghi...'
+                : dirtyCount > 0
+                ? `Lưu tất cả thay đổi (${dirtyCount})`
+                : 'Lưu tất cả thay đổi'}
+            </span>
           </button>
         </div>
       </div>
@@ -187,7 +177,7 @@ export const TextContentPanel: React.FC = () => {
           </thead>
           <tbody className="divide-y divide-[var(--skypec-border)]">
             {segments.map((seg) => {
-              const val = edits[seg.id] ?? seg.currentText;
+              const val = textDrafts[seg.id] ?? seg.currentText;
               const modified = val !== seg.currentText;
               return (
                 <tr key={seg.id} className={modified ? 'bg-[#EECD2B]/15' : ''}>
@@ -201,7 +191,7 @@ export const TextContentPanel: React.FC = () => {
                       rows={2}
                       aria-label={`Chỉnh sửa văn bản ${seg.selector}`}
                       value={val}
-                      onChange={(e) => setEdits((prev) => ({ ...prev, [seg.id]: e.target.value }))}
+                      onChange={(e) => setTextDraft(seg.id, e.target.value, seg.currentText)}
                       className="w-full px-2.5 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] text-[var(--skypec-ink)]"
                     />
                   </td>
@@ -307,7 +297,7 @@ export const MediaManagerPanel: React.FC = () => {
       if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi tải media lên slide');
       setActiveProjectPayload(data.payload);
       const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
-      frame?.contentWindow?.postMessage({ type: 'SCORM_VISUAL_INSERT_PREVIEW', item: data.item }, '*');
+      frame?.contentWindow?.postMessage({ type: 'SCORM_VISUAL_INSERT_PREVIEW', sourceType: data.sourceType, item: data.item }, '*');
       setNotice({ type: 'success', text: `Đã tải ${file.name} lên slide hiện tại.` });
     } catch (e) {
       setNotice({ type: 'error', text: (e as Error).message });
@@ -815,18 +805,29 @@ export const MediaManagerPanel: React.FC = () => {
 };
 
 export const QuizEditorPanel: React.FC = () => {
-  const { activeProject, setActiveProjectPayload, reloadPlayer, setNotice } = useStudioStore();
-  const [items, setItems] = useState<QuizItem[]>([]);
+  const {
+    activeProject,
+    quizDraft,
+    setQuizDraftItems,
+    saveQuizFiles,
+    setActiveProjectPayload,
+    setNotice,
+  } = useStudioStore();
   const [saving, setSaving] = useState(false);
   const [creatingBank, setCreatingBank] = useState(false);
 
-  useEffect(() => {
-    setItems(activeProject?.quizItems ? JSON.parse(JSON.stringify(activeProject.quizItems)) : []);
-  }, [activeProject?.project.id, activeProject?.quizItems]);
-
   if (!activeProject) return null;
   const proj = activeProject.project;
+  const hasDraftForProject = quizDraft?.projectId === proj.id;
+  const items: QuizItem[] = hasDraftForProject
+    ? quizDraft.items
+    : activeProject.quizItems;
+  const dirtyFiles = hasDraftForProject ? quizDraft.dirtyFiles : [];
   const editableFiles = Array.from(new Set(items.filter((q) => q.editable).map((q) => q.filePath)));
+
+  const updateItems = (nextItems: QuizItem[], dirtyFilePath?: string) => {
+    setQuizDraftItems(proj.id, nextItems, dirtyFilePath);
+  };
 
   const handleCreateStarterBank = async () => {
     setCreatingBank(true);
@@ -850,19 +851,7 @@ export const QuizEditorPanel: React.FC = () => {
   const handleSaveQuiz = async (filePath: string) => {
     setSaving(true);
     try {
-      const fileItems = items.filter((q) => q.filePath === filePath);
-      const res = await fetch(`/api/projects/${proj.id}/quiz`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filePath, items: fileItems }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi lưu câu hỏi');
-      setActiveProjectPayload(data);
-      reloadPlayer();
-      setNotice({ type: 'success', text: `Đã cập nhật ngân hàng câu hỏi trong ${filePath}` });
-    } catch (e) {
-      setNotice({ type: 'error', text: (e as Error).message });
+      await saveQuizFiles([filePath]);
     } finally {
       setSaving(false);
     }
@@ -871,8 +860,8 @@ export const QuizEditorPanel: React.FC = () => {
   const addQuestion = () => {
     const targetFile = editableFiles[0];
     if (!targetFile) return;
-    setItems((prev) => [
-      ...prev,
+    const nextItems: QuizItem[] = [
+      ...items,
       {
         id: `q-${Date.now()}`,
         projectId: proj.id,
@@ -880,7 +869,7 @@ export const QuizEditorPanel: React.FC = () => {
         questionType: 'single_choice',
         prompt: 'Câu hỏi mới',
         points: 10,
-        masteryScore: prev[0]?.masteryScore ?? 80,
+        masteryScore: items[0]?.masteryScore ?? 80,
         options: [
           { id: 'opt1', text: 'Đáp án A', isCorrect: true },
           { id: 'opt2', text: 'Đáp án B', isCorrect: false },
@@ -889,17 +878,24 @@ export const QuizEditorPanel: React.FC = () => {
         feedbackIncorrect: 'Chưa chính xác.',
         editable: true,
       },
-    ]);
+    ];
+    updateItems(nextItems, targetFile);
   };
 
   const removeQuestion = (idx: number) => {
-    setItems((prev) => prev.filter((_, i) => i !== idx));
+    const removed = items[idx];
+    updateItems(
+      items.filter((_, i) => i !== idx),
+      removed?.filePath
+    );
     setNotice({ type: 'info', text: 'Đã gỡ câu hỏi khỏi bản nháp. Nhấn nút Lưu để ghi vào tệp.' });
   };
 
   const addOption = (qi: number) => {
-    setItems((prev) =>
-      prev.map((q, idx) =>
+    const target = items[qi];
+    if (!target) return;
+    updateItems(
+      items.map((q, idx) =>
         idx !== qi
           ? q
           : {
@@ -909,17 +905,21 @@ export const QuizEditorPanel: React.FC = () => {
                 { id: `opt-${Date.now()}-${q.options.length + 1}`, text: `Đáp án ${q.options.length + 1}`, isCorrect: false },
               ],
             }
-      )
+      ),
+      target.filePath
     );
   };
 
   const removeOption = (qi: number, oi: number) => {
-    setItems((prev) =>
-      prev.map((q, idx) =>
+    const target = items[qi];
+    if (!target || target.options.length <= 2) return;
+    updateItems(
+      items.map((q, idx) =>
         idx !== qi || q.options.length <= 2
           ? q
           : { ...q, options: q.options.filter((_, oIdx) => oIdx !== oi) }
-      )
+      ),
+      target.filePath
     );
   };
 
@@ -929,7 +929,7 @@ export const QuizEditorPanel: React.FC = () => {
         <div>
           <h2 className="font-display font-semibold text-base">Trình biên tập Câu hỏi &amp; Kiểm tra ({items.length})</h2>
           <p className="text-xs text-[var(--skypec-ink-muted)]">
-            Chỉnh sửa câu hỏi, loại câu hỏi, đáp án, điểm đạt và phản hồi. Thay đổi được lưu trực tiếp vào JSON nguồn.
+            Chỉnh sửa câu hỏi, loại câu hỏi, đáp án, điểm đạt và phản hồi. Thay đổi được lưu trực tiếp vào tệp JSON/JS nguồn.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -953,18 +953,25 @@ export const QuizEditorPanel: React.FC = () => {
                 <Plus className="w-3.5 h-3.5" />
                 <span>Thêm câu hỏi</span>
               </button>
-              {editableFiles.map((ef) => (
-                <button
-                  key={ef}
-                  type="button"
-                  disabled={saving}
-                  onClick={() => handleSaveQuiz(ef)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#006C99] text-white text-xs font-semibold hover:bg-[#00587D] cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{saving ? 'Đang lưu...' : `Lưu ${ef}`}</span>
-                </button>
-              ))}
+              {editableFiles.map((ef) => {
+                const fileDirty = dirtyFiles.includes(ef);
+                return (
+                  <button
+                    key={ef}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSaveQuiz(ef)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                      fileDirty
+                        ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
+                        : 'bg-[#006C99] text-white hover:bg-[#00587D]'
+                    }`}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{saving ? 'Đang lưu...' : `Lưu ${ef}${fileDirty ? ' *' : ''}`}</span>
+                  </button>
+                );
+              })}
             </>
           )}
         </div>
@@ -972,7 +979,7 @@ export const QuizEditorPanel: React.FC = () => {
 
       {items.length === 0 ? (
         <div className="p-8 text-center text-sm text-[var(--skypec-ink-muted)] border border-[var(--skypec-border)] rounded-lg space-y-3">
-          <p>Chưa tìm thấy ngân hàng câu hỏi cấu trúc JSON trong gói SCORM này.</p>
+          <p>Chưa tìm thấy ngân hàng câu hỏi cấu trúc JSON/JS trong gói SCORM này.</p>
           <button
             type="button"
             disabled={creatingBank}
@@ -1025,7 +1032,7 @@ export const QuizEditorPanel: React.FC = () => {
                         onChange={(e) => {
                           const next = [...items];
                           next[qi] = { ...next[qi], prompt: e.target.value };
-                          setItems(next);
+                          updateItems(next, q.filePath);
                         }}
                         className="w-full px-3 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)]"
                       />
@@ -1044,7 +1051,7 @@ export const QuizEditorPanel: React.FC = () => {
                               { id: 'false', text: 'Sai', isCorrect: false },
                             ];
                           }
-                          setItems(next);
+                          updateItems(next, q.filePath);
                         }}
                         className="w-full px-3 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)]"
                       >
@@ -1063,7 +1070,7 @@ export const QuizEditorPanel: React.FC = () => {
                         onChange={(e) => {
                           const next = [...items];
                           next[qi] = { ...next[qi], points: Number(e.target.value) };
-                          setItems(next);
+                          updateItems(next, q.filePath);
                         }}
                         className="w-full px-3 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums"
                       />
@@ -1076,7 +1083,7 @@ export const QuizEditorPanel: React.FC = () => {
                         onChange={(e) => {
                           const next = [...items];
                           next[qi] = { ...next[qi], masteryScore: Number(e.target.value) };
-                          setItems(next);
+                          updateItems(next, q.filePath);
                         }}
                         className="w-full px-3 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums"
                       />
@@ -1122,7 +1129,7 @@ export const QuizEditorPanel: React.FC = () => {
                                 })),
                               };
                             }
-                            setItems(next);
+                            updateItems(next, q.filePath);
                           }}
                         />
                         <input
@@ -1135,7 +1142,7 @@ export const QuizEditorPanel: React.FC = () => {
                                 idx === oi ? { ...o, text: e.target.value } : o
                               ),
                             };
-                            setItems(next);
+                            updateItems(next, q.filePath);
                           }}
                           className="flex-1 px-2.5 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)]"
                         />
@@ -1160,7 +1167,7 @@ export const QuizEditorPanel: React.FC = () => {
                         onChange={(e) => {
                           const next = [...items];
                           next[qi] = { ...next[qi], feedbackCorrect: e.target.value };
-                          setItems(next);
+                          updateItems(next, q.filePath);
                         }}
                         placeholder="Chính xác!"
                         className="w-full px-3 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)]"
@@ -1173,7 +1180,7 @@ export const QuizEditorPanel: React.FC = () => {
                         onChange={(e) => {
                           const next = [...items];
                           next[qi] = { ...next[qi], feedbackIncorrect: e.target.value };
-                          setItems(next);
+                          updateItems(next, q.filePath);
                         }}
                         placeholder="Chưa chính xác, hãy xem lại nội dung."
                         className="w-full px-3 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)]"

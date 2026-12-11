@@ -8,7 +8,17 @@ import { StudioDatabase } from '../../src/database/db.ts';
 import { importScormZipBuffer } from '../../src/core/importer/scormImporter.ts';
 import { exportWorkspaceAsZip } from '../../src/core/exporter/scormExporter.ts';
 import { buildScorm12FixtureZip } from '../../src/fixtures/fixtureGenerator.ts';
-import { applyTextEditsToHtml } from '../../src/core/editor/contentExtractor.ts';
+import {
+  applyDynamicTextPatchToContent,
+  applyTextEditsToDataFile,
+  applyTextEditsToHtml,
+  applyVisualPatchToHtml,
+} from '../../src/core/editor/contentExtractor.ts';
+import {
+  extractQuizItemsFromFile,
+  mergeUpdatedQuestionsByIdIntoCourseData,
+  saveQuizItemsToContent,
+} from '../../src/core/quiz/quizEngine.ts';
 import { updateManifestPathsAfterFileChange } from '../../src/core/manifest/manifestParser.ts';
 import { planScorm12Repair } from '../../src/core/validator/autoRepair.ts';
 
@@ -135,3 +145,137 @@ test('SCORM 1.2 auto-repair and file deletion cleanup produce zero-error exporta
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('SPA SCORM package roundtrip: HTML visual patch, JS/JSON data edits, and quiz updates persist inside exported ZIP', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scorm-spa-roundtrip-'));
+  try {
+    const db = new StudioDatabase(path.join(tmpDir, 'test.sqlite'));
+    const workspacesRoot = path.join(tmpDir, 'workspaces');
+    fs.mkdirSync(workspacesRoot, { recursive: true });
+
+    const manifestXml = `<?xml version="1.0" encoding="UTF-8"?>
+<manifest identifier="SPA_GT083" version="1.0"
+  xmlns="http://www.imsproject.org/xsd/imscp_rootv1p1p2"
+  xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_rootv1p2">
+  <metadata><schema>ADL SCORM</schema><schemaversion>1.2</schemaversion></metadata>
+  <organizations default="ORG_SPA">
+    <organization identifier="ORG_SPA">
+      <title>Khóa SPA An toàn</title>
+      <item identifier="ITEM_SPA" identifierref="RES_SPA" isvisible="true">
+        <title>Bài học SPA</title>
+      </item>
+    </organization>
+  </organizations>
+  <resources>
+    <resource identifier="RES_SPA" type="webcontent" adlcp:scormtype="sco" href="index.html">
+      <file href="index.html"/>
+      <file href="data/course-data.js"/>
+      <file href="data/course-data.json"/>
+      <file href="data/quiz-20.json"/>
+    </resource>
+  </resources>
+</manifest>`;
+
+    const courseDataObj = {
+      course_id: 'SPA01',
+      pass_mark: 80,
+      theory: [{ id: 'T01', title: 'Slide Lý thuyết Gốc', body: 'Nội dung slide động ban đầu' }],
+      modules: [
+        {
+          id: 'M01',
+          theory: [{ id: 'T01', title: 'Slide Lý thuyết Gốc', body: 'Nội dung slide động ban đầu' }],
+          questions: [{ id: 'Q01', stem: 'Câu hỏi kiểm tra ban đầu?', options: ['Sai', 'Đúng'], correct_index: 1 }],
+        },
+      ],
+      questions: [{ id: 'Q01', stem: 'Câu hỏi kiểm tra ban đầu?', options: ['Sai', 'Đúng'], correct_index: 1 }],
+    };
+
+    const zip = new JSZip();
+    zip.file('imsmanifest.xml', manifestXml);
+    zip.file(
+      'index.html',
+      `<!doctype html><html><head><title>SPA Course</title></head><body><section id="welcome"><h1 id="welcome-title">Chào mừng <strong>SKYPEC</strong></h1><p id="welcome-sub">Giới thiệu khóa học</p></section><main id="lesson-content"></main><script src="data/course-data.js"></script><script>if(window.parent&&window.parent.API)window.parent.API.LMSInitialize("");</script></body></html>`
+    );
+    zip.file('data/course-data.js', `window.GT083_COURSE_DATA = ${JSON.stringify(courseDataObj)};`);
+    zip.file('data/course-data.json', JSON.stringify(courseDataObj, null, 2));
+    zip.file(
+      'data/quiz-20.json',
+      JSON.stringify({
+        course_id: 'SPA01',
+        questions: [{ id: 'Q01', stem: 'Câu hỏi kiểm tra ban đầu?', options: ['Sai', 'Đúng'], correct_index: 1 }],
+      })
+    );
+
+    const imported = await importScormZipBuffer({
+      db,
+      workspacesRoot,
+      zipBuffer: await zip.generateAsync({ type: 'nodebuffer' }),
+      originalFileName: 'spa.zip',
+      sourceType: 'zip',
+    });
+    const row = db.getProjectRow(imported.project.id)!;
+
+    // Assert JS + JSON data segments & quiz items indexed in SQLite
+    const indexedSegments = db.db
+      .prepare('SELECT file_path, current_text, selector FROM text_segments WHERE project_id = ?')
+      .all(imported.project.id) as Array<{ file_path: string; current_text: string; selector: string }>;
+    const indexedQuizzes = db.db
+      .prepare('SELECT file_path, editable FROM quiz_items WHERE project_id = ?')
+      .all(imported.project.id) as Array<{ file_path: string; editable: number }>;
+    assert.ok(indexedSegments.some((s) => s.file_path === 'data/course-data.js' && s.current_text === 'Nội dung slide động ban đầu'));
+    assert.ok(indexedQuizzes.some((q) => q.file_path === 'data/course-data.js' && q.editable === 1));
+
+    // 1. Visual patch static #welcome-title in index.html
+    const htmlPath = path.join(row.workspacePath, 'index.html');
+    const visHtml = applyVisualPatchToHtml(fs.readFileSync(htmlPath, 'utf8'), {
+      selector: '#welcome-title',
+      textContent: 'Chào mừng SKYPEC 2026',
+    });
+    assert.equal(visHtml.applied, true);
+    fs.writeFileSync(htmlPath, visHtml.updatedHtml, 'utf8');
+
+    // 2. Edit dynamic slide text in data/course-data.js and mirror to data/course-data.json
+    const jsPath = path.join(row.workspacePath, 'data/course-data.js');
+    const jsonPath = path.join(row.workspacePath, 'data/course-data.json');
+    const jsSeg = indexedSegments.find((s) => s.file_path === 'data/course-data.js' && s.current_text === 'Nội dung slide động ban đầu')!;
+    const jsTextEdit = applyTextEditsToDataFile(fs.readFileSync(jsPath, 'utf8'), '.js', [
+      { selector: jsSeg.selector, originalText: jsSeg.current_text, newText: 'Nội dung slide động đã sửa' },
+    ]);
+    assert.equal(jsTextEdit.appliedCount, 1);
+    fs.writeFileSync(jsPath, jsTextEdit.updatedContent, 'utf8');
+    const jsonMirror = applyDynamicTextPatchToContent(fs.readFileSync(jsonPath, 'utf8'), '.json', jsSeg.current_text, 'Nội dung slide động đã sửa');
+    assert.equal(jsonMirror.applied, true);
+    fs.writeFileSync(jsonPath, jsonMirror.updatedContent, 'utf8');
+
+    // 3. Edit quiz in data/quiz-20.json and mirror to JS + composite JSON
+    const quizPath = path.join(row.workspacePath, 'data/quiz-20.json');
+    const qItems = extractQuizItemsFromFile(imported.project.id, 'data/quiz-20.json', fs.readFileSync(quizPath, 'utf8'), '.json');
+    qItems[0].prompt = 'Câu hỏi đã sửa trên Studio?';
+    const savedQuiz = saveQuizItemsToContent(fs.readFileSync(quizPath, 'utf8'), '.json', qItems);
+    assert.equal(savedQuiz.saved, true);
+    fs.writeFileSync(quizPath, savedQuiz.updatedContent, 'utf8');
+    fs.writeFileSync(jsPath, mergeUpdatedQuestionsByIdIntoCourseData(fs.readFileSync(jsPath, 'utf8'), '.js', qItems).updatedContent, 'utf8');
+    fs.writeFileSync(jsonPath, mergeUpdatedQuestionsByIdIntoCourseData(fs.readFileSync(jsonPath, 'utf8'), '.json', qItems).updatedContent, 'utf8');
+
+    // 4. Export ZIP and verify all updates are present inside exported package
+    const exported = await exportWorkspaceAsZip({
+      workspaceContentDir: row.workspacePath,
+      manifestRelPath: row.manifestPath,
+    });
+    const outZip = await JSZip.loadAsync(exported.buffer);
+    const outHtml = await outZip.files['index.html'].async('string');
+    const outJs = await outZip.files['data/course-data.js'].async('string');
+    const outJson = await outZip.files['data/course-data.json'].async('string');
+    const outQuiz = await outZip.files['data/quiz-20.json'].async('string');
+
+    assert.ok(outHtml.includes('Chào mừng SKYPEC 2026'));
+    assert.ok(outJs.includes('Nội dung slide động đã sửa'));
+    assert.ok(outJson.includes('Nội dung slide động đã sửa'));
+    assert.ok(outJs.includes('Câu hỏi đã sửa trên Studio?'));
+    assert.ok(outJson.includes('Câu hỏi đã sửa trên Studio?'));
+    assert.ok(outQuiz.includes('Câu hỏi đã sửa trên Studio?'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

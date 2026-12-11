@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Plus, RefreshCw, Save, Trash2, AlertTriangle } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore.ts';
 import { t } from '../../shared/locales.ts';
@@ -9,25 +9,31 @@ function cloneManifest(m: ParsedManifest): ParsedManifest {
 }
 
 export const ManifestEditor: React.FC = () => {
-  const { language, activeProject, setActiveProjectPayload, setNotice } = useStudioStore();
-  const [mode, setMode] = useState<'form' | 'xml'>('form');
-  const [draft, setDraft] = useState<ParsedManifest | null>(null);
-  const [xmlDraft, setXmlDraft] = useState('');
+  const {
+    language,
+    activeProject,
+    manifestDraft,
+    setManifestDraftState,
+    clearManifestDraft,
+    saveManifestDraft,
+    setActiveProjectPayload,
+    setNotice,
+  } = useStudioStore();
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
-
-  useEffect(() => {
-    if (activeProject) {
-      setDraft(activeProject.manifest ? cloneManifest(activeProject.manifest) : null);
-      setXmlDraft(activeProject.rawManifestXml || '');
-    }
-  }, [activeProject?.project.id, activeProject?.rawManifestXml]);
 
   const workspaceHtmlFiles = useMemo(() => {
     return (activeProject?.files ?? [])
       .filter((f) => !f.isDirectory && /\.(html?|xhtml)$/i.test(f.relPath))
       .map((f) => f.relPath);
   }, [activeProject?.files]);
+
+  const projId = activeProject?.project.id ?? '';
+  const activeDraft = manifestDraft?.projectId === projId ? manifestDraft : null;
+  const mode = activeDraft?.mode ?? 'form';
+  const draft = activeDraft ? activeDraft.manifest : activeProject?.manifest ?? null;
+  const xmlDraft = activeDraft ? activeDraft.xmlDraft : activeProject?.rawManifestXml || '';
+  const isDirty = Boolean(activeDraft?.dirty);
 
   const xmlLooksBalanced = useMemo(() => {
     const trimmed = xmlDraft.trim();
@@ -38,20 +44,17 @@ export const ManifestEditor: React.FC = () => {
   if (!activeProject) return null;
   const proj = activeProject.project;
 
+  const setMode = (nextMode: 'form' | 'xml') =>
+    setManifestDraftState({ projectId: proj.id, mode: nextMode });
+  const setDraft = (nextManifest: ParsedManifest | null) =>
+    setManifestDraftState({ projectId: proj.id, manifest: nextManifest, dirty: true });
+  const setXmlDraft = (nextXml: string) =>
+    setManifestDraftState({ projectId: proj.id, xmlDraft: nextXml, dirty: true });
+
   const handleSave = async () => {
     setSaving(true);
     try {
-      const res = await fetch(`/api/projects/${proj.id}/manifest`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(mode === 'xml' ? { rawXml: xmlDraft } : { manifest: draft }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi lưu imsmanifest.xml');
-      setActiveProjectPayload(data);
-      setNotice({ type: 'success', text: 'Đã cập nhật imsmanifest.xml và đồng bộ cây SCO.' });
-    } catch (e) {
-      setNotice({ type: 'error', text: (e as Error).message });
+      await saveManifestDraft();
     } finally {
       setSaving(false);
     }
@@ -64,6 +67,7 @@ export const ManifestEditor: React.FC = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Không thể đồng bộ tệp vào Manifest');
       setActiveProjectPayload(data.payload);
+      clearManifestDraft();
       setNotice({
         type: 'success',
         text: 'Đã đồng bộ danh sách tệp thực tế trên ổ đĩa vào thẻ <resources> của Manifest.',
@@ -193,10 +197,14 @@ export const ManifestEditor: React.FC = () => {
             type="button"
             disabled={saving}
             onClick={handleSave}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+              isDirty
+                ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
+                : 'bg-[#006C99] hover:bg-[#00587D] text-white'
+            }`}
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Đang lưu...' : 'Lưu Manifest'}</span>
+            <span>{saving ? 'Đang lưu...' : isDirty ? 'Lưu Manifest *' : 'Lưu Manifest'}</span>
           </button>
         </div>
       </div>

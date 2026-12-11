@@ -94,12 +94,58 @@ function rgbCssToHex(cssColor: string | undefined, fallback: string): { hex: str
   return { hex: `#${toHex(m[1])}${toHex(m[2])}${toHex(m[3])}`, transparent: false };
 }
 
+export interface VisualCommitSnapshot {
+  projectId: string;
+  filePath: string;
+  selector: string;
+  originalText: string;
+  slideKey?: string;
+  draft: VisualDraft;
+}
+
+export function isVisualDraftDirty(draft: VisualDraft | null | undefined): boolean {
+  if (!draft) return false;
+  return Boolean(
+    draft.textModified ||
+      draft.actionModified ||
+      draft.transformModified ||
+      draft.colorModified ||
+      draft.bgModified ||
+      Object.keys(draft.changedStyles || {}).length > 0
+  );
+}
+
+let visualCommitQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueVisualCommit<T>(fn: () => Promise<T>): Promise<T> {
+  const next = visualCommitQueue.then(fn, fn);
+  visualCommitQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
 export interface OpenCodeTab {
   relPath: string;
   content: string;
   savedContent: string;
   undoStack: string[];
   redoStack: string[];
+}
+
+export interface QuizDraftState {
+  projectId: string;
+  items: QuizItem[];
+  dirtyFiles: string[];
+}
+
+export interface ManifestDraftState {
+  projectId: string;
+  mode: 'form' | 'xml';
+  manifest: ParsedManifest | null;
+  xmlDraft: string;
+  dirty: boolean;
 }
 
 interface StudioState {
@@ -119,6 +165,11 @@ interface StudioState {
   // Code editor tabs
   openTabs: OpenCodeTab[];
   activeCodePath: string | null;
+
+  // Persistent editor drafts across tab unmounts
+  textDrafts: Record<string, string>;
+  quizDraft: QuizDraftState | null;
+  manifestDraft: ManifestDraftState | null;
 
   // Player & Runtime
   activeScoId: string | null;
@@ -162,10 +213,32 @@ interface StudioState {
   updateCodeContent: (relPath: string, nextContent: string) => void;
   undoCodeEdit: (relPath: string) => void;
   redoCodeEdit: (relPath: string) => void;
-  saveCodeFile: (projectId: string, relPath: string) => Promise<void>;
+  saveCodeFile: (projectId: string, relPath: string, opts?: { silent?: boolean }) => Promise<boolean>;
   closeCodeTab: (relPath: string) => void;
   syncAfterFileDelete: (deletedPath: string, isDirectory?: boolean) => void;
   syncAfterFileRename: (oldPath: string, newPath: string, isDirectory?: boolean) => void;
+
+  setTextDraft: (segmentId: string, nextValue: string, baselineValue?: string) => void;
+  setTextDraftsBatch: (nextDrafts: Record<string, string>) => void;
+  clearTextDrafts: () => void;
+  saveTextDrafts: (opts?: { silent?: boolean }) => Promise<{ ok: boolean; savedCount: number; error?: string }>;
+
+  setQuizDraftItems: (projectId: string, items: QuizItem[], dirtyFilePath?: string) => void;
+  clearQuizDraft: () => void;
+  saveQuizFiles: (
+    filePaths?: string[],
+    opts?: { silent?: boolean }
+  ) => Promise<{ ok: boolean; savedCount: number; error?: string }>;
+
+  setManifestDraftState: (patch: {
+    projectId: string;
+    mode?: 'form' | 'xml';
+    manifest?: ParsedManifest | null;
+    xmlDraft?: string;
+    dirty?: boolean;
+  }) => void;
+  clearManifestDraft: () => void;
+  saveManifestDraft: (opts?: { silent?: boolean }) => Promise<{ ok: boolean; savedCount: number; error?: string }>;
 
   setActiveScoId: (scoId: string | null) => void;
   setPlayerPlaying: (playing: boolean) => void;
@@ -183,6 +256,14 @@ interface StudioState {
   setVisualInteractionMode: (mode: 'select' | 'transform' | 'navigate') => void;
   setVisualOriginalText: (text: string) => void;
   setCurrentSlideContext: (ctx: SlideContext | null) => void;
+
+  commitVisualDraft: (opts?: {
+    snapshot?: VisualCommitSnapshot;
+    silent?: boolean;
+  }) => Promise<{ ok: boolean; saved: boolean; sourceType?: string; updatedFiles?: string[]; error?: string }>;
+  flushPendingEditsBeforeExport: (
+    projectId?: string
+  ) => Promise<{ ok: boolean; savedCount: number; error?: string }>;
 }
 
 export const useStudioStore = create<StudioState>((set, get) => ({
@@ -201,6 +282,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   openTabs: [],
   activeCodePath: null,
+  textDrafts: {},
+  quizDraft: null,
+  manifestDraft: null,
 
   activeScoId: null,
   attemptId: 'attempt-1',
@@ -232,7 +316,31 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }),
   setNotice: (notice) => set({ notice }),
   setLeftTab: (leftTab) => set({ leftTab }),
-  setCenterTab: (centerTab) => set({ centerTab }),
+  setCenterTab: (nextTab) => {
+    const s = get();
+    if (
+      s.centerTab === 'visual' &&
+      nextTab !== 'visual' &&
+      s.activeProject &&
+      s.visualSelection &&
+      s.visualFilePath &&
+      isVisualDraftDirty(s.visualDraft) &&
+      s.visualDraft
+    ) {
+      const snapshot: VisualCommitSnapshot = {
+        projectId: s.activeProject.project.id,
+        filePath: s.visualFilePath,
+        selector: s.visualSelection.selector,
+        originalText: s.visualOriginalText,
+        slideKey: s.currentSlideContext?.slideKey,
+        draft: JSON.parse(JSON.stringify(s.visualDraft)),
+      };
+      set({ centerTab: nextTab });
+      void get().commitVisualDraft({ snapshot, silent: true });
+      return;
+    }
+    set({ centerTab: nextTab });
+  },
   setRightTab: (rightTab) => set({ rightTab }),
   setBottomTab: (bottomTab) => set({ bottomTab, bottomOpen: true }),
   setBottomOpen: (bottomOpen) => set({ bottomOpen }),
@@ -290,6 +398,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         centerTab: 'player',
         openTabs: [],
         activeCodePath: null,
+        textDrafts: {},
+        quizDraft: null,
+        manifestDraft: null,
         runtimeValues,
         runtimeLogs,
         visualSelection: null,
@@ -307,6 +418,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       activeProject: null,
       openTabs: [],
       activeCodePath: null,
+      textDrafts: {},
+      quizDraft: null,
+      manifestDraft: null,
       visualSelection: null,
       visualDraft: null,
       visualOriginalText: '',
@@ -386,9 +500,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       }),
     })),
 
-  saveCodeFile: async (projectId, relPath) => {
+  saveCodeFile: async (projectId, relPath, opts) => {
     const tab = get().openTabs.find((t) => t.relPath === relPath);
-    if (!tab) return;
+    if (!tab) return true;
     try {
       const res = await fetch(`/api/projects/${projectId}/file`, {
         method: 'PUT',
@@ -399,12 +513,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       if (!res.ok) throw new Error(data.error || 'Lỗi lưu tệp');
       set((s) => ({
         activeProject: data,
-        openTabs: s.openTabs.map((t) => (t.relPath === relPath ? { ...t, savedContent: t.content } : t)),
+        openTabs: s.openTabs.map((t) => (t.relPath === relPath ? { ...t, savedContent: tab.content } : t)),
         playerKey: s.playerKey + 1,
-        notice: { type: 'success', text: `Đã lưu tệp ${relPath}` },
+        ...(!opts?.silent ? { notice: { type: 'success' as const, text: `Đã lưu tệp ${relPath}` } } : {}),
       }));
+      return true;
     } catch (e) {
       set({ notice: { type: 'error', text: (e as Error).message } });
+      return false;
     }
   },
 
@@ -453,6 +569,215 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     }),
 
+  setTextDraft: (segmentId, nextValue, baselineValue) =>
+    set((s) => {
+      const next = { ...s.textDrafts };
+      if (baselineValue !== undefined && nextValue === baselineValue) {
+        delete next[segmentId];
+      } else {
+        next[segmentId] = nextValue;
+      }
+      return { textDrafts: next };
+    }),
+
+  setTextDraftsBatch: (nextDrafts) => set({ textDrafts: nextDrafts }),
+
+  clearTextDrafts: () => set({ textDrafts: {} }),
+
+  saveTextDrafts: async (opts) => {
+    const s = get();
+    const ap = s.activeProject;
+    if (!ap) return { ok: true, savedCount: 0 };
+    const payloadEdits = ap.textSegments
+      .filter((seg) => s.textDrafts[seg.id] !== undefined && s.textDrafts[seg.id] !== seg.currentText)
+      .map((seg) => ({
+        filePath: seg.filePath,
+        selector: seg.selector,
+        originalText: seg.currentText,
+        newText: s.textDrafts[seg.id],
+      }));
+
+    if (payloadEdits.length === 0) {
+      return { ok: true, savedCount: 0 };
+    }
+
+    try {
+      const res = await fetch(`/api/projects/${ap.project.id}/text-edits`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ edits: payloadEdits }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi lưu văn bản');
+      set((curr) => ({
+        activeProject: data.payload,
+        textDrafts: {},
+        playerKey: curr.playerKey + 1,
+        ...(!opts?.silent
+          ? {
+              notice: {
+                type: 'success' as const,
+                text: `Đã ghi ${payloadEdits.length} thay đổi văn bản vào tệp nguồn.${
+                  data.warnings?.length ? ` Cảnh báo: ${data.warnings.join('; ')}` : ''
+                }`,
+              },
+            }
+          : {}),
+      }));
+      return { ok: true, savedCount: payloadEdits.length };
+    } catch (e) {
+      const msg = (e as Error).message;
+      set({ notice: { type: 'error', text: msg } });
+      return { ok: false, savedCount: 0, error: msg };
+    }
+  },
+
+  setQuizDraftItems: (projectId, items, dirtyFilePath) =>
+    set((s) => {
+      const existingDirty =
+        s.quizDraft?.projectId === projectId ? s.quizDraft.dirtyFiles : [];
+      const nextDirty =
+        dirtyFilePath && !existingDirty.includes(dirtyFilePath)
+          ? [...existingDirty, dirtyFilePath]
+          : existingDirty;
+      return {
+        quizDraft: {
+          projectId,
+          items,
+          dirtyFiles: nextDirty,
+        },
+      };
+    }),
+
+  clearQuizDraft: () => set({ quizDraft: null }),
+
+  saveQuizFiles: async (filePaths, opts) => {
+    const s = get();
+    const ap = s.activeProject;
+    if (!ap) return { ok: true, savedCount: 0 };
+    const projectId = ap.project.id;
+    const draft = s.quizDraft?.projectId === projectId ? s.quizDraft : null;
+    const itemsSource = draft ? draft.items : ap.quizItems;
+    const targetFiles = Array.from(
+      new Set(
+        filePaths && filePaths.length > 0
+          ? filePaths
+          : draft?.dirtyFiles ?? []
+      )
+    );
+    if (targetFiles.length === 0) {
+      return { ok: true, savedCount: 0 };
+    }
+
+    let latestPayload = ap;
+    let savedCount = 0;
+    try {
+      for (const fp of targetFiles) {
+        const fileItems = itemsSource.filter((q) => q.filePath === fp);
+        const res = await fetch(`/api/projects/${projectId}/quiz`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filePath: fp, items: fileItems }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Lỗi lưu câu hỏi (${fp})`);
+        latestPayload = data;
+        savedCount += 1;
+      }
+
+      set((curr) => {
+        const prevDraft = curr.quizDraft;
+        const remainingDirty =
+          prevDraft && prevDraft.projectId === projectId
+            ? prevDraft.dirtyFiles.filter((f) => !targetFiles.includes(f))
+            : [];
+        return {
+          activeProject: latestPayload,
+          quizDraft:
+            remainingDirty.length > 0 && prevDraft
+              ? { ...prevDraft, dirtyFiles: remainingDirty }
+              : null,
+          playerKey: curr.playerKey + 1,
+          ...(!opts?.silent
+            ? {
+                notice: {
+                  type: 'success' as const,
+                  text: `Đã cập nhật ngân hàng câu hỏi trong ${targetFiles.join(', ')}`,
+                },
+              }
+            : {}),
+        };
+      });
+      return { ok: true, savedCount };
+    } catch (e) {
+      const msg = (e as Error).message;
+      set({ notice: { type: 'error', text: msg } });
+      return { ok: false, savedCount, error: msg };
+    }
+  },
+
+  setManifestDraftState: (patch) =>
+    set((s) => {
+      const ap = s.activeProject;
+      const prev =
+        s.manifestDraft && s.manifestDraft.projectId === patch.projectId
+          ? s.manifestDraft
+          : {
+              projectId: patch.projectId,
+              mode: 'form' as const,
+              manifest: ap?.manifest ? JSON.parse(JSON.stringify(ap.manifest)) : null,
+              xmlDraft: ap?.rawManifestXml || '',
+              dirty: false,
+            };
+      return {
+        manifestDraft: {
+          ...prev,
+          ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+          ...(patch.manifest !== undefined ? { manifest: patch.manifest } : {}),
+          ...(patch.xmlDraft !== undefined ? { xmlDraft: patch.xmlDraft } : {}),
+          ...(patch.dirty !== undefined ? { dirty: patch.dirty } : {}),
+        },
+      };
+    }),
+
+  clearManifestDraft: () => set({ manifestDraft: null }),
+
+  saveManifestDraft: async (opts) => {
+    const s = get();
+    const ap = s.activeProject;
+    if (!ap) return { ok: true, savedCount: 0 };
+    const draft = s.manifestDraft;
+    if (!draft || draft.projectId !== ap.project.id) {
+      return { ok: true, savedCount: 0 };
+    }
+    if (opts?.silent && !draft.dirty) {
+      return { ok: true, savedCount: 0 };
+    }
+
+    try {
+      const res = await fetch(`/api/projects/${ap.project.id}/manifest`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(draft.mode === 'xml' ? { rawXml: draft.xmlDraft } : { manifest: draft.manifest }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Lỗi lưu imsmanifest.xml');
+      set((curr) => ({
+        activeProject: data,
+        manifestDraft: null,
+        playerKey: curr.playerKey + 1,
+        ...(!opts?.silent
+          ? { notice: { type: 'success' as const, text: 'Đã cập nhật imsmanifest.xml và đồng bộ cây SCO.' } }
+          : {}),
+      }));
+      return { ok: true, savedCount: 1 };
+    } catch (e) {
+      const msg = (e as Error).message;
+      set({ notice: { type: 'error', text: msg } });
+      return { ok: false, savedCount: 0, error: msg };
+    }
+  },
+
   setActiveScoId: (activeScoId) => set((s) => ({ activeScoId, playerKey: s.playerKey + 1 })),
   setPlayerPlaying: (playerPlaying) => set({ playerPlaying }),
   reloadPlayer: () => set((s) => ({ playerKey: s.playerKey + 1, playerPlaying: true })),
@@ -488,12 +813,32 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }));
   },
 
-  setVisualSelection: (visualSelection, visualFilePath) =>
-    set((s) => {
+  setVisualSelection: (visualSelection, visualFilePath) => {
+    const s = get();
+    let pendingSnapshot: VisualCommitSnapshot | null = null;
+    if (
+      s.activeProject &&
+      s.visualSelection &&
+      s.visualFilePath &&
+      isVisualDraftDirty(s.visualDraft) &&
+      s.visualDraft &&
+      (!visualSelection || s.visualSelection.selector !== visualSelection.selector)
+    ) {
+      pendingSnapshot = {
+        projectId: s.activeProject.project.id,
+        filePath: s.visualFilePath,
+        selector: s.visualSelection.selector,
+        originalText: s.visualOriginalText,
+        slideKey: s.currentSlideContext?.slideKey,
+        draft: JSON.parse(JSON.stringify(s.visualDraft)),
+      };
+    }
+
+    set((curr) => {
       if (!visualSelection) {
         return {
           visualSelection: null,
-          visualFilePath: visualFilePath ?? s.visualFilePath,
+          visualFilePath: visualFilePath ?? curr.visualFilePath,
           visualDraft: null,
           visualOriginalText: '',
         };
@@ -506,7 +851,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const isUnderline = (visualSelection.styles.textDecoration || '').toLowerCase().includes('underline');
       return {
         visualSelection,
-        visualFilePath: visualFilePath ?? s.visualFilePath,
+        visualFilePath: visualFilePath ?? curr.visualFilePath,
         visualOriginalText: visualSelection.textContent || '',
         visualDraft: {
           textContent: visualSelection.textContent || '',
@@ -546,7 +891,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           actionModified: false,
         },
       };
-    }),
+    });
+
+    if (pendingSnapshot) {
+      void get().commitVisualDraft({ snapshot: pendingSnapshot, silent: true });
+    }
+  },
 
   updateVisualDraft: (patch) =>
     set((s) => {
@@ -573,9 +923,226 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     }),
 
-  setVisualInteractionMode: (visualInteractionMode) => set({ visualInteractionMode }),
+  setVisualInteractionMode: (visualInteractionMode) => {
+    const s = get();
+    if (
+      visualInteractionMode === 'navigate' &&
+      s.activeProject &&
+      s.visualSelection &&
+      s.visualFilePath &&
+      isVisualDraftDirty(s.visualDraft) &&
+      s.visualDraft
+    ) {
+      const snapshot: VisualCommitSnapshot = {
+        projectId: s.activeProject.project.id,
+        filePath: s.visualFilePath,
+        selector: s.visualSelection.selector,
+        originalText: s.visualOriginalText,
+        slideKey: s.currentSlideContext?.slideKey,
+        draft: JSON.parse(JSON.stringify(s.visualDraft)),
+      };
+      set({ visualInteractionMode });
+      void get().commitVisualDraft({ snapshot, silent: true });
+      return;
+    }
+    set({ visualInteractionMode });
+  },
 
   setVisualOriginalText: (visualOriginalText) => set({ visualOriginalText }),
 
-  setCurrentSlideContext: (currentSlideContext) => set(s => ({ currentSlideContext, ...(s.currentSlideContext?.slideKey !== currentSlideContext?.slideKey ? {visualSelection:null,visualDraft:null,visualOriginalText:''} : {}) })),
+  setCurrentSlideContext: (currentSlideContext) => {
+    const s = get();
+    const slideChanged = s.currentSlideContext?.slideKey !== currentSlideContext?.slideKey;
+    let pendingSnapshot: VisualCommitSnapshot | null = null;
+    if (
+      slideChanged &&
+      s.activeProject &&
+      s.visualSelection &&
+      s.visualFilePath &&
+      isVisualDraftDirty(s.visualDraft) &&
+      s.visualDraft
+    ) {
+      pendingSnapshot = {
+        projectId: s.activeProject.project.id,
+        filePath: s.visualFilePath,
+        selector: s.visualSelection.selector,
+        originalText: s.visualOriginalText,
+        slideKey: s.currentSlideContext?.slideKey,
+        draft: JSON.parse(JSON.stringify(s.visualDraft)),
+      };
+    }
+
+    set({
+      currentSlideContext,
+      ...(slideChanged ? { visualSelection: null, visualDraft: null, visualOriginalText: '' } : {}),
+    });
+
+    if (pendingSnapshot) {
+      void get().commitVisualDraft({ snapshot: pendingSnapshot, silent: true });
+    }
+  },
+
+  commitVisualDraft: (opts) =>
+    enqueueVisualCommit(async () => {
+      const s = get();
+      const snap: VisualCommitSnapshot | null = opts?.snapshot ?? (
+        s.activeProject && s.visualSelection && s.visualFilePath && s.visualDraft
+          ? {
+              projectId: s.activeProject.project.id,
+              filePath: s.visualFilePath,
+              selector: s.visualSelection.selector,
+              originalText: s.visualOriginalText,
+              slideKey: s.currentSlideContext?.slideKey,
+              draft: JSON.parse(JSON.stringify(s.visualDraft)),
+            }
+          : null
+      );
+
+      if (!snap || !isVisualDraftDirty(snap.draft)) {
+        return { ok: true, saved: false };
+      }
+
+      try {
+        const res = await fetch(`/api/projects/${snap.projectId}/visual-patch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filePath: snap.filePath,
+            originalText: snap.originalText,
+            slideKey: snap.slideKey,
+            patch: {
+              selector: snap.selector,
+              action: 'update',
+              textContent: snap.draft.textModified ? snap.draft.textContent : undefined,
+              ...(snap.draft.actionModified ? { buttonAction: snap.draft.buttonAction } : {}),
+              styles: { ...snap.draft.changedStyles },
+            },
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.applied) {
+          const reason = data.reason || data.error || 'Không ánh xạ được selector để lưu trực tiếp.';
+          if (!opts?.silent) {
+            set({ notice: { type: 'error', text: reason } });
+          }
+          return { ok: false, saved: false, error: reason };
+        }
+
+        set((curr) => {
+          const sameElement =
+            curr.activeProject?.project.id === snap.projectId &&
+            curr.visualSelection?.selector === snap.selector &&
+            curr.visualFilePath === snap.filePath &&
+            curr.currentSlideContext?.slideKey === snap.slideKey;
+
+          return {
+            ...(curr.activeProject?.project.id === snap.projectId ? { activeProject: data.payload } : {}),
+            ...(sameElement && curr.visualDraft
+              ? {
+                  visualOriginalText: snap.draft.textModified ? snap.draft.textContent : curr.visualOriginalText,
+                  visualDraft: {
+                    ...curr.visualDraft,
+                    changedStyles: {},
+                    textModified: false,
+                    colorModified: false,
+                    bgModified: false,
+                    transformModified: false,
+                    actionModified: false,
+                  },
+                }
+              : {}),
+            ...(!opts?.silent
+              ? {
+                  notice: {
+                    type: 'success' as const,
+                    text:
+                      data.sourceType === 'dynamic-data'
+                        ? `Đã lưu nội dung chữ vào dữ liệu bài giảng (${(data.updatedFiles || []).join(', ')})`
+                        : data.sourceType === 'slide-overrides'
+                        ? `Đã lưu thay đổi cho slide ${snap.slideKey || ''}`
+                        : `Đã lưu thay đổi trực quan vào ${snap.filePath}`,
+                  },
+                }
+              : {}),
+          };
+        });
+
+        return {
+          ok: true,
+          saved: true,
+          sourceType: data.sourceType,
+          updatedFiles: data.updatedFiles,
+        };
+      } catch (e) {
+        const msg = (e as Error).message;
+        if (!opts?.silent) {
+          set({ notice: { type: 'error', text: msg } });
+        }
+        return { ok: false, saved: false, error: msg };
+      }
+    }),
+
+  flushPendingEditsBeforeExport: async (targetProjectId) => {
+    // Wait for any background visual commit triggered on tab/slide switch to settle first
+    await visualCommitQueue;
+
+    const initial = get();
+    const projId = targetProjectId ?? initial.activeProject?.project.id;
+    if (!projId || initial.activeProject?.project.id !== projId) {
+      return { ok: true, savedCount: 0 };
+    }
+
+    let savedCount = 0;
+
+    // 1. Save any dirty open Code Editor tabs
+    const dirtyTabs = get().openTabs.filter((t) => t.content !== t.savedContent);
+    for (const tab of dirtyTabs) {
+      const ok = await get().saveCodeFile(projId, tab.relPath, { silent: true });
+      if (!ok) {
+        return { ok: false, savedCount, error: `Không thể tự động lưu tệp ${tab.relPath}` };
+      }
+      savedCount += 1;
+    }
+
+    // 2. Save any remaining dirty Visual Editor draft
+    if (isVisualDraftDirty(get().visualDraft)) {
+      const visRes = await get().commitVisualDraft({ silent: true });
+      if (!visRes.ok) {
+        return { ok: false, savedCount, error: visRes.error || 'Không thể tự động lưu chỉnh sửa trực quan.' };
+      }
+      if (visRes.saved) savedCount += 1;
+    }
+
+    // 3. Save any pending Text drafts
+    if (Object.keys(get().textDrafts).length > 0) {
+      const textRes = await get().saveTextDrafts({ silent: true });
+      if (!textRes.ok) {
+        return { ok: false, savedCount, error: textRes.error || 'Không thể tự động lưu thay đổi văn bản.' };
+      }
+      savedCount += textRes.savedCount;
+    }
+
+    // 4. Save any pending Quiz drafts
+    const qDraft = get().quizDraft;
+    if (qDraft && qDraft.projectId === projId && qDraft.dirtyFiles.length > 0) {
+      const quizRes = await get().saveQuizFiles(undefined, { silent: true });
+      if (!quizRes.ok) {
+        return { ok: false, savedCount, error: quizRes.error || 'Không thể tự động lưu ngân hàng câu hỏi.' };
+      }
+      savedCount += quizRes.savedCount;
+    }
+
+    // 5. Save any pending Manifest draft
+    const mDraft = get().manifestDraft;
+    if (mDraft && mDraft.projectId === projId && mDraft.dirty) {
+      const manRes = await get().saveManifestDraft({ silent: true });
+      if (!manRes.ok) {
+        return { ok: false, savedCount, error: manRes.error || 'Không thể tự động lưu imsmanifest.xml.' };
+      }
+      savedCount += manRes.savedCount;
+    }
+
+    return { ok: true, savedCount };
+  },
 }));
+
