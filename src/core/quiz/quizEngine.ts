@@ -1,5 +1,5 @@
 import * as cheerio from 'cheerio';
-import { QuizItem, QuizQuestionType } from '../../shared/types';
+import { QuizItem, QuizQuestionType } from '../../shared/types.ts';
 
 export interface StructuredQuizPayload {
   title?: string;

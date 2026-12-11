@@ -8,10 +8,10 @@ import {
   UploadCloud,
   XCircle,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore';
-import { StoragePanel } from './StoragePanel';
-import { t } from '../../shared/locales';
-import { ProjectSummary } from '../../shared/types';
+import { useStudioStore } from '../../store/useStudioStore.ts';
+import { StoragePanel } from './StoragePanel.tsx';
+import { t } from '../../shared/locales.ts';
+import { ProjectSummary } from '../../shared/types.ts';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

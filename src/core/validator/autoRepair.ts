@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { XMLValidator } from 'fast-xml-parser';
-import { validateXmlSafety } from '../security/xmlSecurity';
-import { resolveConfinedPath } from '../security/zipSecurity';
+import { validateXmlSafety } from '../security/xmlSecurity.ts';
+import { resolveConfinedPath } from '../security/zipSecurity.ts';
 import profile from './gt083-runtime-profile.json';
 
 export function planScorm12Repair(workspace: string, manifestPath: string) {

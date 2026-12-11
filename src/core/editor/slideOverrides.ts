@@ -1,5 +1,5 @@
-import { ButtonActionConfig, ButtonActionType } from '../../shared/types';
-import { parseImsManifest, serializeUpdatedManifest } from '../manifest/manifestParser';
+import { ButtonActionConfig, ButtonActionType } from '../../shared/types.ts';
+import { parseImsManifest } from '../manifest/manifestParser.ts';
 
 const VALID_BUTTON_ACTIONS = new Set<ButtonActionType>([
   'none',
@@ -807,16 +807,25 @@ export function ensureManifestIncludesFiles(rawManifestXml: string, relPaths: st
     const parsed = parseImsManifest(rawManifestXml);
     const targetRes = parsed.resources.find((r) => r.scormType === 'sco') ?? parsed.resources[0];
     if (!targetRes) return rawManifestXml;
+    const additions = [...new Set(relPaths.map(rel => rel.replace(/^\/+/, '')))].filter(rel => rel && !targetRes.files.includes(rel));
+    if (!additions.length) return rawManifestXml;
+    // Patch only the resource's file list; never rebuild organizations or sequencing.
+    const escape = (v: string) => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     let changed = false;
-    for (const rel of relPaths) {
-      const clean = rel.replace(/^\/+/, '');
-      if (clean && !targetRes.files.includes(clean)) {
-        targetRes.files.push(clean);
-        changed = true;
-      }
-    }
+    const updated = rawManifestXml.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<((?:[\w.-]+:)?resource)\b((?:"[^"]*"|'[^']*'|[^'"<>])*)>([\s\S]*?)<\/\1\s*>/g, (whole, tag, attrs, body) => {
+      if (!tag || changed) return whole;
+      const id = /(?:^|\s)identifier\s*=\s*(["'])(.*?)\1/.exec(attrs)?.[2];
+      if (id !== targetRes.identifier || attrs.trimEnd().endsWith('/')) return whole;
+      const prefix = tag.includes(':') ? tag.slice(0, tag.indexOf(':') + 1) : '';
+      const files = additions.map(rel => `<${prefix}file href="${escape(rel)}"/>`).join('');
+      const dependency = body.search(/<(?:[\w.-]+:)?dependency\b/);
+      const next = dependency < 0 ? body + files : body.slice(0, dependency) + files + body.slice(dependency);
+      changed = true;
+      return `<${tag}${attrs}>${next}</${tag}>`;
+    });
     if (!changed) return rawManifestXml;
-    return serializeUpdatedManifest(parsed);
+    parseImsManifest(updated);
+    return updated;
   } catch {
     return rawManifestXml;
   }

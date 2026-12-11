@@ -1,6 +1,6 @@
 import { XMLValidator } from 'fast-xml-parser';
-import { validateXmlSafety } from '../security/xmlSecurity';
-import { parseImsManifest } from '../manifest/manifestParser';
+import { validateXmlSafety } from '../security/xmlSecurity.ts';
+import { parseImsManifest } from '../manifest/manifestParser.ts';
 
 // Only repair the known bare boolean attribute, not arbitrary invalid XML.
 export function normalizeExportManifest(raw: string, files: Set<string>): string {
@@ -11,11 +11,22 @@ export function normalizeExportManifest(raw: string, files: Set<string>): string
       if (!tag.startsWith('<item')) return tag;
       return tag.replace(/"[^"]*"|'[^']*'|\sisvisible(?=\s+[\w:.-]+\s*=|\s*\/?>)/g, token => token.trim() === 'isvisible' ? ' isvisible="true"' : token);
     });
-    // Remove only the exact known dangling optional schema hint. Preserve other hints.
-    if (!files.has('imscp_rootv1p1p2.xsd') && !files.has('adlcp_rootv1p2.xsd')) {
-      xml = xml.replace(/\s+xsi:schemaLocation=(['"])http:\/\/www\.imsproject\.org\/xsd\/imscp_rootv1p1p2\s+imscp_rootv1p1p2\.xsd\s+http:\/\/www\.adlnet\.org\/xsd\/adlcp_rootv1p2\s+adlcp_rootv1p2\.xsd\1/, '');
-    }
+
   }
+  // Optional schema hints may reference absent local XSDs. Preserve existing and remote hints.
+  xml = xml.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(?:[\w.-]+:)?manifest\b(?:"[^"]*"|'[^']*'|[^'"<>])*>/g, tag => {
+    if (!/^<(?:[\w.-]+:)?manifest\b/.test(tag)) return tag;
+    return tag.replace(/\s+xsi:schemaLocation=(['"])(.*?)\1/gs, (whole, quote, value: string) => {
+      const parts = value.trim().split(/\s+/);
+      if (parts.length % 2) return whole;
+      const keep: string[] = [];
+      for (let i = 0; i < parts.length; i += 2) {
+        const location = parts[i+1];
+        if (/^[a-z][a-z0-9+.-]*:/i.test(location) || files.has(location.replace(/^\.\//, ''))) keep.push(parts[i], location);
+      }
+      return keep.length ? ` xsi:schemaLocation=${quote}${keep.join(' ')}${quote}` : '';
+    });
+  });
   const syntax = XMLValidator.validate(xml);
   if (syntax !== true) throw new Error(`Manifest XML lỗi dòng ${syntax.err.line}: ${syntax.err.msg}`);
   const m = parseImsManifest(xml);
@@ -43,5 +54,10 @@ export function normalizeExportManifest(raw: string, files: Set<string>): string
     }
   };
   for (const o of m.organizations) checkItems(o.items);
+  const linkedLaunch = (items: typeof m.organizations[number]['items']): boolean => items.some(i => {
+    const r = m.resources.find(r => r.identifier === i.identifierref);
+    return (r?.scormType === 'sco' && !!r.href) || linkedLaunch(i.children);
+  });
+  if (!m.organizations.some(o => linkedLaunch(o.items))) throw new Error('Manifest không có SCO khởi chạy được liên kết với Organization.');
   return xml;
 }

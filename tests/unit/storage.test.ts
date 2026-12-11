@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {treeBytes,restoreSnapshotSafely,safeSnapshotPath} from '../../src/core/storage';
+import {treeBytes,restoreSnapshotSafely,safeSnapshotPath} from '../../src/core/storage.ts';
 test('restore preserves previous workspace on indexing failure',()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'studio-'));try{
  const w=path.join(root,'content'), s=path.join(root,'snapshot');fs.mkdirSync(w);fs.mkdirSync(s);fs.writeFileSync(path.join(w,'a'),'old');fs.writeFileSync(path.join(s,'a'),'new');

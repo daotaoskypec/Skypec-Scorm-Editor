@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import path from 'node:path';
-import { ButtonActionConfig, TextSegment, VisualElementSelection } from '../../shared/types';
-import { sanitizeButtonAction } from './slideOverrides';
+import { ButtonActionConfig, TextSegment, VisualElementSelection } from '../../shared/types.ts';
+import { sanitizeButtonAction } from './slideOverrides.ts';
 
 const PLACEHOLDER_REGEX = /(\{\{[^}]+\}\}|\$\{[^}]+\}|%[sd]|\[[A-Z0-9_]+\])/g;
 

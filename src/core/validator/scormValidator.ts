@@ -4,10 +4,10 @@ import {
   ProjectFileEntry,
   ValidationIssue,
   ValidationReport,
-} from '../../shared/types';
-import { flattenScos } from '../manifest/manifestParser';
-import { scanFileReferences } from '../editor/contentExtractor';
-import { validateXmlSafety } from '../security/xmlSecurity';
+} from '../../shared/types.ts';
+import { flattenScos, parseImsManifest } from '../manifest/manifestParser.ts';
+import { scanFileReferences } from '../editor/contentExtractor.ts';
+import { validateXmlSafety } from '../security/xmlSecurity.ts';
 
 export interface ValidatorInput {
   projectId: string;
@@ -75,6 +75,12 @@ export function runScormValidation(input: ValidatorInput): ValidationReport {
     } else {
       passedChecks += 1;
     }
+  }
+
+  if (input.rawManifestXml !== null && !input.manifest) {
+    let detail = 'Manifest could not be indexed.';
+    try { parseImsManifest(input.rawManifestXml); } catch (e) { detail = e instanceof Error ? e.message : String(e); }
+    pushIssue({code: 'MANIFEST_PARSE_FAILED', severity: 'Error', category: 'Manifest', file: input.manifestPath, message: detail, cause: 'Không phân tích được Manifest.', howToFix: 'Kiểm tra XML trong Manifest Editor rồi phân tích lại.', autoFixable: false});
   }
 
   // 2. Manifest structural & XSD-equivalent checks

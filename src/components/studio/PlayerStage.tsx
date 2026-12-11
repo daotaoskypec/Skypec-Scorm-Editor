@@ -27,12 +27,12 @@ import {
   Type,
   Underline,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore';
-import { t } from '../../shared/locales';
-import { Scorm12Engine } from '../../core/runtime/scorm12/Scorm12Engine';
-import { Scorm2004Engine } from '../../core/runtime/scorm2004/Scorm2004Engine';
-import { SequencingEngine } from '../../core/sequencing/SequencingEngine';
-import { flattenScos } from '../../core/manifest/manifestParser';
+import { useStudioStore } from '../../store/useStudioStore.ts';
+import { t } from '../../shared/locales.ts';
+import { Scorm12Engine } from '../../core/runtime/scorm12/Scorm12Engine.ts';
+import { Scorm2004Engine } from '../../core/runtime/scorm2004/Scorm2004Engine.ts';
+import { SequencingEngine } from '../../core/sequencing/SequencingEngine.ts';
+import { flattenScos } from '../../core/manifest/manifestParser.ts';
 
 export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> = ({
   visualMode = false,
@@ -85,7 +85,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
 
   const manifest = activeProject?.manifest ?? null;
   const scos = useMemo(() => (manifest ? flattenScos(manifest.organizations) : []), [manifest]);
-  const currentSco = scos.find((s) => s.identifier === activeScoId) ?? scos[0] ?? null;
+  const currentSco = scos.find((s) => s.identifier === activeScoId && s.launchUrl) ?? scos.find(s => s.launchUrl) ?? null;
 
   const seqEngine = useMemo(() => {
     if (!manifest) return null;
@@ -339,7 +339,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
   const proj = activeProject.project;
 
   const launchHref = currentSco?.launchUrl
-    ? `/scorm-sandbox/${proj.id}/${currentSco.launchUrl.split('?')[0]}?${
+    ? `/scorm-sandbox/${proj.id}/${currentSco.launchUrl.split('/').map(encodeURIComponent).join('/')}?${
         visualMode ? 'visualMode=1' : 'play=1'
       }&k=${playerKey}`
     : null;
@@ -606,23 +606,23 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
               >
-                <Play className="w-3.5 h-3.5" />
+                <Play className="w-4 h-4" />
                 <span>{t(language, 'play')}</span>
               </button>
               <button
                 type="button"
                 onClick={reloadPlayer}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-4 h-4" />
                 <span>{t(language, 'reload')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setPlayerPlaying(false)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
               >
-                <Square className="w-3.5 h-3.5" />
+                <Square className="w-4 h-4" />
                 <span>{t(language, 'stop')}</span>
               </button>
               <button
@@ -638,7 +638,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
           {visualMode && (
             <div className="flex flex-wrap items-center gap-2">
               <div
-                className="flex items-center gap-0.5 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]"
+                className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]"
                 role="group"
                 aria-label="Chế độ tương tác trực quan"
               >
@@ -647,13 +647,13 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                   aria-pressed={visualInteractionMode === 'select'}
                   onClick={() => setVisualInteractionMode('select')}
                   title="Nhấp vào phần tử trên slide để chọn & chỉnh sửa"
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  className={`inline-flex items-center gap-1 px-3 py-2 rounded text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
                     visualInteractionMode === 'select'
                       ? 'bg-[#006C99] text-white'
                       : 'text-[var(--skypec-ink)] hover:bg-black/5'
                   }`}
                 >
-                  <MousePointerClick className="w-3.5 h-3.5 shrink-0" />
+                  <MousePointerClick className="w-4 h-4 shrink-0" />
                   <span>Chọn sửa</span>
                 </button>
                 <button
@@ -661,27 +661,27 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                   aria-pressed={visualInteractionMode === 'transform'}
                   onClick={() => setVisualInteractionMode('transform')}
                   title="Kéo thả trực tiếp để di chuyển vị trí và kéo góc để chỉnh kích thước phần tử"
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  className={`inline-flex items-center gap-1 px-3 py-2 rounded text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
                     visualInteractionMode === 'transform'
                       ? 'bg-[#006C99] text-white'
                       : 'text-[var(--skypec-ink)] hover:bg-black/5'
                   }`}
                 >
-                  <Move className="w-3.5 h-3.5 shrink-0" />
-                  <span>Di chuyển / Cỡ</span>
+                  <Move className="w-4 h-4 shrink-0" />
+                  <span>Di chuyển / Đổi cỡ</span>
                 </button>
                 <button
                   type="button"
                   aria-pressed={visualInteractionMode === 'navigate'}
                   onClick={() => setVisualInteractionMode('navigate')}
                   title="Tạm tắt chọn sửa để bấm nút, mở mục lục hoặc làm bài trực tiếp trong slide"
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  className={`inline-flex items-center gap-1 px-3 py-2 rounded text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
                     visualInteractionMode === 'navigate'
                       ? 'bg-[#EECD2B] text-[#173549] font-semibold'
                       : 'text-[var(--skypec-ink)] hover:bg-black/5'
                   }`}
                 >
-                  <Hand className="w-3.5 h-3.5 shrink-0" />
+                  <Hand className="w-4 h-4 shrink-0" />
                   <span>Chuyển slide</span>
                 </button>
               </div>
@@ -697,9 +697,9 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                     );
                   }}
                   title="Chuyển về slide trước"
-                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] whitespace-nowrap hover:bg-black/5 cursor-pointer"
+                  className="inline-flex items-center gap-0.5 px-3 py-2 rounded text-[13px] whitespace-nowrap hover:bg-black/5 cursor-pointer"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                  <ChevronLeft className="w-4 h-4 shrink-0" />
                   <span>Slide trước</span>
                 </button>
                 <button
@@ -712,10 +712,10 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                     );
                   }}
                   title="Chuyển sang slide tiếp theo"
-                  className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-medium text-[#006C99] whitespace-nowrap hover:bg-[#006C99]/10 cursor-pointer"
+                  className="inline-flex items-center gap-0.5 px-3 py-2 rounded text-[13px] font-medium text-[#006C99] whitespace-nowrap hover:bg-[#006C99]/10 cursor-pointer"
                 >
                   <span>Slide tiếp</span>
-                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                  <ChevronRight className="w-4 h-4 shrink-0" />
                 </button>
               </div>
 
@@ -737,7 +737,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                       : 'text-[var(--skypec-ink)] hover:bg-black/5'
                   }`}
                 >
-                  <Bold className="w-3.5 h-3.5" />
+                  <Bold className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
@@ -756,7 +756,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                       : 'text-[var(--skypec-ink)] hover:bg-black/5'
                   }`}
                 >
-                  <Italic className="w-3.5 h-3.5" />
+                  <Italic className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
@@ -775,7 +775,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                       : 'text-[var(--skypec-ink)] hover:bg-black/5'
                   }`}
                 >
-                  <Underline className="w-3.5 h-3.5" />
+                  <Underline className="w-4 h-4" />
                 </button>
               </div>
 
@@ -821,7 +821,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer"
                 >
-                  <Save className="w-3.5 h-3.5" />
+                  <Save className="w-4 h-4" />
                   <span>Lưu</span>
                 </button>
               ) : (
@@ -845,13 +845,13 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                 onClick={() => handleSeqNav('previous')}
                 className="p-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <ChevronLeft className="w-4 h-4" />
               </button>
               <select
                 aria-label="Chọn SCO"
                 value={currentSco?.identifier ?? ''}
                 onChange={(e) => setActiveScoId(e.target.value)}
-                className="px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] max-w-[200px]"
+                className="px-3 py-2 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] max-w-[200px]"
               >
                 {scos.map((s) => (
                   <option key={s.identifier} value={s.identifier}>
@@ -865,19 +865,19 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                 onClick={() => handleSeqNav('continue')}
                 className="p-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
               >
-                <ChevronRight className="w-3.5 h-3.5" />
+                <ChevronRight className="w-4 h-4" />
               </button>
             </div>
           )}
 
-          <div className="flex items-center gap-0.5 border border-[var(--skypec-border)] rounded p-0.5">
+          <div className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5">
             <button
               type="button"
               aria-label={t(language, 'desktop')}
               onClick={() => setViewportSize('desktop')}
               className={`p-1 rounded cursor-pointer ${viewportSize === 'desktop' ? 'bg-[#006C99] text-white' : ''}`}
             >
-              <Monitor className="w-3.5 h-3.5" />
+              <Monitor className="w-4 h-4" />
             </button>
             <button
               type="button"
@@ -885,7 +885,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
               onClick={() => setViewportSize('tablet')}
               className={`p-1 rounded cursor-pointer ${viewportSize === 'tablet' ? 'bg-[#006C99] text-white' : ''}`}
             >
-              <Tablet className="w-3.5 h-3.5" />
+              <Tablet className="w-4 h-4" />
             </button>
             <button
               type="button"
@@ -893,7 +893,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
               onClick={() => setViewportSize('mobile')}
               className={`p-1 rounded cursor-pointer ${viewportSize === 'mobile' ? 'bg-[#006C99] text-white' : ''}`}
             >
-              <Smartphone className="w-3.5 h-3.5" />
+              <Smartphone className="w-4 h-4" />
             </button>
           </div>
 
@@ -903,49 +903,49 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
             onClick={() => stageRef.current?.requestFullscreen?.()}
             className="p-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
           >
-            <Maximize2 className="w-3.5 h-3.5" />
+            <Maximize2 className="w-4 h-4" />
           </button>
         </div>
       </div>
 
       {visualMode && (
-        <div className="px-3 py-1.5 bg-[var(--skypec-surface)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="px-3 py-2 bg-[var(--skypec-surface)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 text-[13px]">
           <div className="flex flex-wrap items-center gap-1">
-            <span className="font-semibold text-[var(--skypec-ink-muted)] mr-1">Chèn vào slide:</span>
+            <span className="font-semibold text-[var(--skypec-ink-muted)] mr-1">CHÈN ĐỐI TƯỢNG:</span>
             <button
               type="button"
               disabled={insertingSlideItem}
               onClick={() => insertSlideElement('text')}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
             >
-              <Type className="w-3 h-3 text-[#006C99]" />
+              <Type className="w-4 h-4 text-[#006C99]" />
               <span>+ Văn bản</span>
             </button>
             <button
               type="button"
               disabled={insertingSlideItem}
               onClick={() => insertSlideElement('heading')}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
             >
-              <Heading2 className="w-3 h-3 text-[#006C99]" />
+              <Heading2 className="w-4 h-4 text-[#006C99]" />
               <span>+ Tiêu đề</span>
             </button>
             <button
               type="button"
               disabled={insertingSlideItem}
               onClick={() => insertSlideElement('callout')}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
             >
-              <StickyNote className="w-3 h-3 text-[#006C99]" />
+              <StickyNote className="w-4 h-4 text-[#006C99]" />
               <span>+ Ghi nhớ</span>
             </button>
             <button
               type="button"
               disabled={insertingSlideItem}
               onClick={() => insertSlideElement('button')}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[var(--skypec-ink)] cursor-pointer disabled:opacity-50"
             >
-              <SquarePlus className="w-3 h-3 text-[#006C99]" />
+              <SquarePlus className="w-4 h-4 text-[#006C99]" />
               <span>+ Nút</span>
             </button>
 
@@ -958,27 +958,27 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
               type="button"
               disabled={insertingSlideItem}
               onClick={() => imgUploadRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
             >
-              <ImagePlus className="w-3 h-3" />
+              <ImagePlus className="w-4 h-4" />
               <span>+ Ảnh lên slide</span>
             </button>
             <button
               type="button"
               disabled={insertingSlideItem}
               onClick={() => audioUploadRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
             >
-              <FileAudio className="w-3 h-3" />
-              <span>+ Voice lên slide</span>
+              <FileAudio className="w-4 h-4" />
+              <span>+ Âm thanh</span>
             </button>
             <button
               type="button"
               disabled={insertingSlideItem}
               onClick={() => videoUploadRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-3 py-2 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
             >
-              <Film className="w-3 h-3" />
+              <Film className="w-4 h-4" />
               <span>+ Video lên slide</span>
             </button>
 
@@ -1023,27 +1023,27 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                 type="button"
                 title="Đưa lên trước"
                 onClick={() => runQuickDomAction('moveUp')}
-                className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+                className="inline-flex items-center gap-0.5 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
               >
-                <ArrowUp className="w-3 h-3" />
+                <ArrowUp className="w-4 h-4" />
                 <span>Lên</span>
               </button>
               <button
                 type="button"
                 title="Đưa xuống sau"
                 onClick={() => runQuickDomAction('moveDown')}
-                className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+                className="inline-flex items-center gap-0.5 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
               >
-                <ArrowDown className="w-3 h-3" />
+                <ArrowDown className="w-4 h-4" />
                 <span>Xuống</span>
               </button>
               <button
                 type="button"
                 title="Xóa phần tử khỏi slide"
                 onClick={() => runQuickDomAction('delete')}
-                className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[#B91C1C]/40 text-[#B91C1C] hover:bg-[#FEE2E2] cursor-pointer"
+                className="inline-flex items-center gap-0.5 px-3 py-2 rounded border border-[#B91C1C]/40 text-[#B91C1C] hover:bg-[#FEE2E2] cursor-pointer"
               >
-                <Trash2 className="w-3 h-3" />
+                <Trash2 className="w-4 h-4" />
                 <span>Xóa</span>
               </button>
             </div>
@@ -1095,7 +1095,14 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
           />
         ) : (
           <div className="text-sm text-[var(--skypec-ink-muted)]">
-            Không tìm thấy Launch URL hợp lệ trong imsmanifest.xml. Vui lòng kiểm tra Manifest Editor.
+            Không tìm thấy Launch URL hợp lệ. Kiểm tra Manifest và mục Vấn đề.
+            <button className="ml-2 underline" onClick={async () => {
+              try {
+                const response = await fetch(`/api/projects/${proj.id}/reindex`, {method: 'POST'});
+                if (!response.ok) throw new Error(await response.text());
+                await useStudioStore.getState().openProject(proj.id);
+              } catch (e) { window.alert(String(e)); }
+            }}>Phân tích lại bài giảng</button>
           </div>
         )}
       </div>

@@ -21,10 +21,10 @@ import {
   Underline,
   Upload,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore';
-import { ButtonActionType } from '../../shared/types';
-import { t } from '../../shared/locales';
-import { flattenScos } from '../../core/manifest/manifestParser';
+import { useStudioStore } from '../../store/useStudioStore.ts';
+import { ButtonActionType } from '../../shared/types.ts';
+import { t } from '../../shared/locales.ts';
+import { flattenScos } from '../../core/manifest/manifestParser.ts';
 
 function postToVisualSandbox(message: unknown) {
   const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
@@ -241,7 +241,7 @@ export const RightInspector: React.FC = () => {
   const slideVisualMedia = slideMediaItems.filter((m) => m.kind !== 'audio');
 
   return (
-    <aside className="w-[300px] shrink-0 border-l border-[var(--skypec-border)] bg-[var(--skypec-surface)] flex flex-col min-h-0">
+    <aside className="w-[320px] shrink-0 border-l border-[var(--skypec-border)] bg-[var(--skypec-surface)] flex flex-col min-h-0">
       <div className="grid grid-cols-5 border-b border-[var(--skypec-border)] bg-[var(--skypec-canvas)]">
         {[
           { id: 'simulator' as const, icon: Terminal, label: 'LMS Sim' },
@@ -257,20 +257,20 @@ export const RightInspector: React.FC = () => {
               key={tab.id}
               type="button"
               onClick={() => setRightTab(tab.id)}
-              className={`py-2.5 flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium border-b-2 cursor-pointer whitespace-nowrap ${
+              className={`py-2.5 flex flex-col items-center justify-center gap-0.5 text-[12px] font-medium border-b-2 cursor-pointer whitespace-nowrap ${
                 active
                   ? 'border-[#006C99] text-[#006C99] bg-[#E6F2F7]/50 font-semibold'
                   : 'border-transparent text-[var(--skypec-ink-muted)]'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-4 h-4" />
               <span>{tab.label}</span>
             </button>
           );
         })}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-sm">
         {rightTab === 'simulator' && (
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -288,7 +288,7 @@ export const RightInspector: React.FC = () => {
               <div className="font-semibold text-[#006C99]">
                 Học viên thử: {activeProject.learners[0]?.name ?? 'Nguyễn Văn An'}
               </div>
-              <dl className="space-y-1.5 font-mono text-[11px]">
+              <dl className="space-y-1.5 font-mono text-[13px]">
                 <div className="flex justify-between gap-2">
                   <dt className="text-[var(--skypec-ink-muted)]">Trạng thái:</dt>
                   <dd className="font-semibold">
@@ -328,7 +328,7 @@ export const RightInspector: React.FC = () => {
 
             <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-1">
               <div className="font-semibold">suspend_data</div>
-              <pre className="text-[11px] font-mono whitespace-pre-wrap break-all text-[var(--skypec-ink-muted)] max-h-24 overflow-y-auto">
+              <pre className="text-[13px] font-mono whitespace-pre-wrap break-all text-[var(--skypec-ink-muted)] max-h-24 overflow-y-auto">
                 {runtimeValues['cmi.suspend_data'] || '(Trống)'}
               </pre>
             </div>
@@ -360,10 +360,10 @@ export const RightInspector: React.FC = () => {
             <h3 className="font-display font-semibold text-sm">Thuộc tính &amp; Bố cục phần tử</h3>
             {visualSelection && visualDraft ? (
               <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-2.5">
-                <div className="font-mono text-[11px] text-[#006C99] font-semibold break-all">
+                <div className="font-mono text-[13px] text-[#006C99] font-semibold break-all">
                   &lt;{visualSelection.tagName}&gt; · {visualSelection.selector}
                 </div>
-                <div className="text-[11px] text-[var(--skypec-ink-muted)]">
+                <div className="text-[13px] text-[var(--skypec-ink-muted)]">
                   Mức hỗ trợ: <strong>{visualSelection.capability}</strong>
                 </div>
 
@@ -389,7 +389,7 @@ export const RightInspector: React.FC = () => {
                   <div className="p-2.5 rounded border border-[#B8D8E6] bg-[#E6F2F7]/60 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 font-semibold text-[#006C99]">
-                        <MousePointerClick className="w-3.5 h-3.5 shrink-0" />
+                        <MousePointerClick className="w-4 h-4 shrink-0" />
                         <span>Hành động khi nhấp nút</span>
                       </span>
                       <button
@@ -401,7 +401,7 @@ export const RightInspector: React.FC = () => {
                             buttonAction: visualDraft.buttonAction,
                           })
                         }
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EECD2B] text-[#173549] font-semibold text-[11px] hover:bg-[#DFBE1D] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EECD2B] text-[#173549] font-semibold text-[13px] hover:bg-[#DFBE1D] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Play className="w-3 h-3" />
                         <span>Thử nút ngay</span>
@@ -409,7 +409,7 @@ export const RightInspector: React.FC = () => {
                     </div>
 
                     <div>
-                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Loại hành động</label>
+                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Loại hành động</label>
                       <select
                         aria-label="Loại hành động nút"
                         value={visualDraft.buttonAction.type}
@@ -443,7 +443,7 @@ export const RightInspector: React.FC = () => {
                     {visualDraft.buttonAction.type === 'popup' && (
                       <div className="space-y-1.5">
                         <div>
-                          <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                          <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
                             Tiêu đề hộp thoại
                           </label>
                           <input
@@ -460,7 +460,7 @@ export const RightInspector: React.FC = () => {
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                          <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
                             Nội dung hiển thị khi bấm
                           </label>
                           <textarea
@@ -483,7 +483,7 @@ export const RightInspector: React.FC = () => {
                     {visualDraft.buttonAction.type === 'open_url' && (
                       <div className="space-y-1.5">
                         <div>
-                          <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                          <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
                             Đường dẫn URL hoặc tệp trong gói
                           </label>
                           <input
@@ -499,7 +499,7 @@ export const RightInspector: React.FC = () => {
                             className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
                           />
                         </div>
-                        <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[13px]">
                           <input
                             type="checkbox"
                             checked={visualDraft.buttonAction.openInNewTab !== false}
@@ -519,7 +519,7 @@ export const RightInspector: React.FC = () => {
                       <div className="space-y-1.5">
                         <div className="grid grid-cols-2 gap-1.5">
                           <div>
-                            <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                            <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
                               Trạng thái LMS
                             </label>
                             <select
@@ -541,7 +541,7 @@ export const RightInspector: React.FC = () => {
                             </select>
                           </div>
                           <div>
-                            <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                            <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
                               Điểm (0–100, tùy chọn)
                             </label>
                             <input
@@ -559,7 +559,7 @@ export const RightInspector: React.FC = () => {
                           </div>
                         </div>
                         <div>
-                          <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">
+                          <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
                             Thông báo khi ghi nhận
                           </label>
                           <input
@@ -578,7 +578,7 @@ export const RightInspector: React.FC = () => {
                       </div>
                     )}
 
-                    <p className="text-[10px] text-[var(--skypec-ink-muted)] leading-snug">
+                    <p className="text-[12px] text-[var(--skypec-ink-muted)] leading-snug">
                       Bấm <strong>Lưu thay đổi</strong> bên dưới để lưu. Nút sẽ tự chạy ở chế độ <strong>Chuyển slide</strong>, tab <strong>Chạy thử</strong> và khi xuất gói SCORM.
                     </p>
                   </div>
@@ -596,7 +596,7 @@ export const RightInspector: React.FC = () => {
                           fontWeight: visualDraft.fontWeight === '700' ? 'normal' : '700',
                         })
                       }
-                      className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                      className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                         visualDraft.fontWeight === '700'
                           ? 'bg-[#006C99] text-white border-[#006C99]'
                           : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
@@ -614,7 +614,7 @@ export const RightInspector: React.FC = () => {
                           fontStyle: visualDraft.fontStyle === 'italic' ? 'normal' : 'italic',
                         })
                       }
-                      className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[11px] italic whitespace-nowrap cursor-pointer transition-colors ${
+                      className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[13px] italic whitespace-nowrap cursor-pointer transition-colors ${
                         visualDraft.fontStyle === 'italic'
                           ? 'bg-[#006C99] text-white border-[#006C99]'
                           : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
@@ -632,7 +632,7 @@ export const RightInspector: React.FC = () => {
                           textDecoration: visualDraft.textDecoration === 'underline' ? 'none' : 'underline',
                         })
                       }
-                      className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[11px] underline whitespace-nowrap cursor-pointer transition-colors ${
+                      className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[13px] underline whitespace-nowrap cursor-pointer transition-colors ${
                         visualDraft.textDecoration === 'underline'
                           ? 'bg-[#006C99] text-white border-[#006C99]'
                           : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
@@ -664,7 +664,7 @@ export const RightInspector: React.FC = () => {
                           transformModified: true,
                         })
                       }
-                      className="text-[11px] text-[#006C99] hover:underline cursor-pointer"
+                      className="text-[13px] text-[#006C99] hover:underline cursor-pointer"
                     >
                       Đặt lại vị trí
                     </button>
@@ -672,7 +672,7 @@ export const RightInspector: React.FC = () => {
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">X (Trái)</label>
+                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">X (Trái)</label>
                       <input
                         aria-label="Vị trí X"
                         value={visualDraft.left}
@@ -687,7 +687,7 @@ export const RightInspector: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Y (Trên)</label>
+                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Y (Trên)</label>
                       <input
                         aria-label="Vị trí Y"
                         value={visualDraft.top}
@@ -702,7 +702,7 @@ export const RightInspector: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Rộng (Width)</label>
+                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Rộng (Width)</label>
                       <input
                         aria-label="Chiều rộng"
                         value={visualDraft.width}
@@ -711,7 +711,7 @@ export const RightInspector: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Cao (Height)</label>
+                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Cao (Height)</label>
                       <input
                         aria-label="Chiều cao"
                         value={visualDraft.height}
@@ -720,7 +720,7 @@ export const RightInspector: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Bo góc</label>
+                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Bo góc</label>
                       <input
                         aria-label="Bo góc"
                         value={visualDraft.borderRadius}
@@ -729,7 +729,7 @@ export const RightInspector: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Đệm (Padding)</label>
+                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Đệm (Padding)</label>
                       <input
                         aria-label="Khoảng đệm"
                         value={visualDraft.padding}
@@ -854,7 +854,7 @@ export const RightInspector: React.FC = () => {
                     onClick={() => applyVisualPatch('update')}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
                   >
-                    <Save className="w-3.5 h-3.5" />
+                    <Save className="w-4 h-4" />
                     <span>Lưu thay đổi</span>
                   </button>
                   <button
@@ -909,7 +909,7 @@ export const RightInspector: React.FC = () => {
           <div className="space-y-3">
             <div>
               <h3 className="font-display font-semibold text-sm">Media &amp; Voice trên slide này</h3>
-              <p className="text-[11px] text-[var(--skypec-ink-muted)] mt-0.5">
+              <p className="text-[13px] text-[var(--skypec-ink-muted)] mt-0.5">
                 Chỉ hiển thị các mục đang xuất hiện trong slide đang mở; không hiển thị tài nguyên của các slide khác.
               </p>
             </div>
@@ -931,7 +931,7 @@ export const RightInspector: React.FC = () => {
                   <div className="font-semibold text-[#006C99] truncate" title={currentSlideContext.slideTitle}>
                     {currentSlideContext.slideTitle}
                   </div>
-                  <div className="font-mono text-[10px] text-[var(--skypec-ink-muted)] truncate">
+                  <div className="font-mono text-[12px] text-[var(--skypec-ink-muted)] truncate">
                     {currentSlideContext.slideKey} · {slideMediaItems.length} mục
                   </div>
                 </div>
@@ -944,8 +944,8 @@ export const RightInspector: React.FC = () => {
                     onClick={() => voiceUpRef.current?.click()}
                     className="inline-flex flex-col items-center justify-center gap-1 py-2 px-1 rounded border border-[#006C99]/30 bg-[#E6F2F7] text-[#006C99] font-semibold hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
                   >
-                    <FileAudio className="w-3.5 h-3.5" />
-                    <span className="text-[10px]">+ Voice</span>
+                    <FileAudio className="w-4 h-4" />
+                    <span className="text-[12px]">+ Voice</span>
                   </button>
                   <button
                     type="button"
@@ -953,8 +953,8 @@ export const RightInspector: React.FC = () => {
                     onClick={() => imageUpRef.current?.click()}
                     className="inline-flex flex-col items-center justify-center gap-1 py-2 px-1 rounded border border-[#006C99]/30 bg-[#E6F2F7] text-[#006C99] font-semibold hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
                   >
-                    <ImagePlus className="w-3.5 h-3.5" />
-                    <span className="text-[10px]">+ Ảnh</span>
+                    <ImagePlus className="w-4 h-4" />
+                    <span className="text-[12px]">+ Ảnh</span>
                   </button>
                   <button
                     type="button"
@@ -962,8 +962,8 @@ export const RightInspector: React.FC = () => {
                     onClick={() => videoUpRef.current?.click()}
                     className="inline-flex flex-col items-center justify-center gap-1 py-2 px-1 rounded border border-[#006C99]/30 bg-[#E6F2F7] text-[#006C99] font-semibold hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
                   >
-                    <Film className="w-3.5 h-3.5" />
-                    <span className="text-[10px]">+ Video</span>
+                    <Film className="w-4 h-4" />
+                    <span className="text-[12px]">+ Video</span>
                   </button>
                   <input
                     ref={voiceUpRef}
@@ -1006,7 +1006,7 @@ export const RightInspector: React.FC = () => {
                     <span>Voice / Thuyết minh ({slideVoiceItems.length})</span>
                   </div>
                   {slideVoiceItems.length === 0 ? (
-                    <div className="p-2.5 rounded border border-dashed border-[var(--skypec-border)] text-[11px] text-[var(--skypec-ink-muted)]">
+                    <div className="p-2.5 rounded border border-dashed border-[var(--skypec-border)] text-[13px] text-[var(--skypec-ink-muted)]">
                       Slide đang hiển thị chưa có tệp Voice/Audio. Nhấn <strong>+ Voice</strong> ở trên để tải lên.
                     </div>
                   ) : (
@@ -1018,7 +1018,7 @@ export const RightInspector: React.FC = () => {
                         <div className="font-semibold truncate" title={m.label}>
                           {m.label}
                         </div>
-                        <div className="font-mono text-[10px] text-[var(--skypec-ink-muted)] truncate" title={m.src}>
+                        <div className="font-mono text-[12px] text-[var(--skypec-ink-muted)] truncate" title={m.src}>
                           {m.src}
                         </div>
                         <audio
@@ -1028,7 +1028,7 @@ export const RightInspector: React.FC = () => {
                           className="w-full h-8"
                         />
                         {!/^(https?:|data:|blob:)/i.test(m.src) && (
-                          <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer text-[11px]">
+                          <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer text-[13px]">
                             <Upload className="w-3 h-3" />
                             <span>Thay Voice</span>
                             <input
@@ -1054,7 +1054,7 @@ export const RightInspector: React.FC = () => {
                     Hình ảnh &amp; Video ({slideVisualMedia.length})
                   </div>
                   {slideVisualMedia.length === 0 ? (
-                    <div className="p-2.5 rounded border border-dashed border-[var(--skypec-border)] text-[11px] text-[var(--skypec-ink-muted)]">
+                    <div className="p-2.5 rounded border border-dashed border-[var(--skypec-border)] text-[13px] text-[var(--skypec-ink-muted)]">
                       Slide đang hiển thị chưa có hình ảnh hoặc video.
                     </div>
                   ) : (
@@ -1081,11 +1081,11 @@ export const RightInspector: React.FC = () => {
                         <div className="font-semibold truncate" title={m.label}>
                           {m.label}
                         </div>
-                        <div className="font-mono text-[10px] text-[var(--skypec-ink-muted)] truncate" title={m.src}>
+                        <div className="font-mono text-[12px] text-[var(--skypec-ink-muted)] truncate" title={m.src}>
                           {m.src}
                         </div>
                         {!/^(https?:|data:|blob:)/i.test(m.src) && (
-                          <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer text-[11px]">
+                          <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer text-[13px]">
                             <Upload className="w-3 h-3" />
                             <span>Thay thế tệp</span>
                             <input
@@ -1135,7 +1135,7 @@ export const RightInspector: React.FC = () => {
                   className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-1.5"
                 >
                   <div className="font-semibold">{v.label}</div>
-                  <div className="text-[11px] text-[var(--skypec-ink-muted)] tabular-nums">
+                  <div className="text-[13px] text-[var(--skypec-ink-muted)] tabular-nums">
                     {new Date(v.createdAt).toLocaleString('vi-VN')} · {v.fileCount} tệp
                   </div>
                   <button
@@ -1178,7 +1178,7 @@ export const RightInspector: React.FC = () => {
               className="w-full p-2.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)]"
             />
 
-            <label className="flex items-start gap-2 text-[11px] text-[var(--skypec-ink-muted)] cursor-pointer">
+            <label className="flex items-start gap-2 text-[13px] text-[var(--skypec-ink-muted)] cursor-pointer">
               <input
                 type="checkbox"
                 checked={aiConsent}
@@ -1200,7 +1200,7 @@ export const RightInspector: React.FC = () => {
             </button>
 
             {aiOutput && (
-              <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] whitespace-pre-wrap text-[11px] max-h-60 overflow-y-auto">
+              <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] whitespace-pre-wrap text-[13px] max-h-60 overflow-y-auto">
                 {aiOutput}
               </div>
             )}
