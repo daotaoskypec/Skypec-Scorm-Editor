@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseImsManifest, serializeUpdatedManifest, resolveWorkspaceLaunches } from '../../src/core/manifest/manifestParser.ts';
+import { XMLValidator } from 'fast-xml-parser';
+import {
+  parseImsManifest,
+  serializeUpdatedManifest,
+  resolveWorkspaceLaunches,
+  updateManifestPathsAfterFileChange,
+} from '../../src/core/manifest/manifestParser.ts';
+import { normalizeExportManifest } from '../../src/core/exporter/normalizeManifest.ts';
 import { runScormValidation } from '../../src/core/validator/scormValidator.ts';
 import { analyzeConversionCompatibility, convertManifestToTarget } from '../../src/core/converter/scormConverter.ts';
 import {
@@ -381,3 +388,123 @@ test('interactive buttonAction sanitizes unsafe URLs and persists across static 
  resolveWorkspaceLaunches(m, 'course/imsmanifest.xml', []);
  assert.equal(item.launchUrl, undefined);
  });
+
+test('serializeUpdatedManifest emits valid XML with isvisible="true" and SCORM 1.2 namespaces & time format', () => {
+  const parsed = parseImsManifest(SAMPLE_12_XML);
+  parsed.organizations[0].items[0].maxTimeAllowed = 'PT0H15M30S';
+  parsed.organizations[0].items[0].timeLimitAction = 'exit,message';
+  parsed.organizations[0].items[0].dataFromLMS = 'custom-init';
+  const outXml = serializeUpdatedManifest(parsed);
+
+  assert.equal(XMLValidator.validate(outXml), true);
+  assert.ok(outXml.includes('isvisible="true"'));
+  assert.ok(!/\sisvisible[\s/>]/.test(outXml));
+  assert.ok(outXml.includes('xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_rootv1p2"'));
+  assert.ok(outXml.includes('0000:15:30.00'));
+  assert.ok(outXml.includes('exit,message'));
+  assert.ok(outXml.includes('custom-init'));
+});
+
+test('convertManifestToTarget converts SCORM 2004 -> 1.2 cleanly without 2004-only sequencing tags', () => {
+  const xml2004 = `<?xml version="1.0" encoding="UTF-8"?>
+<manifest identifier="COURSE_2004" version="1.3"
+  xmlns="http://www.imsglobal.org/xsd/imscp_v1p1"
+  xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_v1p3"
+  xmlns:imsss="http://www.imsglobal.org/xsd/imsss">
+  <metadata><schema>ADL SCORM</schema><schemaversion>2004 3rd Edition</schemaversion></metadata>
+  <organizations default="ORG_1">
+    <organization identifier="ORG_1">
+      <title>Khóa học 2004</title>
+      <item identifier="ITEM_1" identifierref="RES_1" isvisible="true">
+        <title>Bài 1</title>
+        <adlcp:timeLimitAction>continue,no message</adlcp:timeLimitAction>
+        <imsss:sequencing><imsss:controlMode choice="true" flow="true"/></imsss:sequencing>
+      </item>
+    </organization>
+  </organizations>
+  <resources>
+    <resource identifier="RES_1" type="webcontent" adlcp:scormType="sco" href="index.html">
+      <file href="index.html"/>
+    </resource>
+  </resources>
+</manifest>`;
+
+  const parsed2004 = parseImsManifest(xml2004);
+  parsed2004.organizations[0].items[0].maxTimeAllowed = 'PT0H20M0S';
+  const xml12 = convertManifestToTarget(parsed2004, '1.2');
+  assert.equal(XMLValidator.validate(xml12), true);
+  assert.ok(!xml12.includes('imsss:sequencing'));
+  assert.ok(xml12.includes('0000:20:00.00'));
+  const reparsed = parseImsManifest(xml12);
+  assert.equal(reparsed.scormVersion, '1.2');
+});
+
+test('normalizeExportManifest repairs bare isvisible, prunes orphaned files, preserves Unicode filenames, and is idempotent', () => {
+  const brokenXml = `<?xml version="1.0" encoding="UTF-8"?>
+<manifest identifier="" version="1.0" xmlns="http://www.imsproject.org/xsd/imscp_rootv1p1p2">
+  <metadata><schema>ADL SCORM</schema><schemaversion>1.2</schemaversion></metadata>
+  <organizations default="WRONG_ORG">
+    <organization identifier="ORG_1">
+      <title>Test Export</title>
+      <item identifier="ITEM_1" identifierref="RES_1" isvisible>
+        <title>Slide 1</title>
+      </item>
+    </organization>
+  </organizations>
+  <resources>
+    <resource identifier="RES_1" type="webcontent" adlcp:scormtype="sco" href="Index.html">
+      <file href="Index.html"/>
+      <file href="assets/deleted-img.png"/>
+      <file href="assets/H%C3%ACnh%20%E1%BA%A3nh.png"/>
+    </resource>
+  </resources>
+</manifest>`;
+
+  const diskFiles = new Set(['index.html', 'assets/Hình ảnh.png']);
+  const norm1 = normalizeExportManifest(brokenXml, diskFiles);
+  assert.equal(XMLValidator.validate(norm1), true);
+  assert.ok(norm1.includes('isvisible="true"'));
+  assert.ok(norm1.includes('xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_rootv1p2"'));
+  assert.ok(norm1.includes('href="index.html"'));
+  assert.ok(!norm1.includes('deleted-img.png'));
+
+  const norm2 = normalizeExportManifest(norm1, diskFiles);
+  assert.equal(norm2, norm1);
+});
+
+test('updateManifestPathsAfterFileChange updates manifest on delete and rename', () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<manifest identifier="M1" version="1.0"
+  xmlns="http://www.imsproject.org/xsd/imscp_rootv1p1p2"
+  xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_rootv1p2">
+  <metadata><schema>ADL SCORM</schema><schemaversion>1.2</schemaversion></metadata>
+  <organizations default="ORG_1">
+    <organization identifier="ORG_1">
+      <title>Course</title>
+      <item identifier="I1" identifierref="R1" isvisible="true"><title>S1</title></item>
+    </organization>
+  </organizations>
+  <resources>
+    <resource identifier="R1" type="webcontent" adlcp:scormtype="sco" href="sco1/index.html">
+      <file href="sco1/index.html"/>
+      <file href="assets/old.png"/>
+      <file href="assets/keep.png"/>
+    </resource>
+  </resources>
+</manifest>`;
+
+  const afterRename = updateManifestPathsAfterFileChange(xml, 'imsmanifest.xml', {
+    renamedFrom: 'assets/old.png',
+    renamedTo: 'assets/new.png',
+    isDirectory: false,
+  });
+  assert.ok(afterRename.includes('assets/new.png'));
+  assert.ok(!afterRename.includes('assets/old.png'));
+
+  const afterDelete = updateManifestPathsAfterFileChange(afterRename, 'imsmanifest.xml', {
+    deletedPaths: ['assets/new.png'],
+  });
+  assert.ok(!afterDelete.includes('assets/new.png'));
+  assert.ok(afterDelete.includes('assets/keep.png'));
+});
+

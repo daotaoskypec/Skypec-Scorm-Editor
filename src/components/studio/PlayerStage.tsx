@@ -1101,7 +1101,12 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                 const response = await fetch(`/api/projects/${proj.id}/reindex`, {method: 'POST'});
                 if (!response.ok) throw new Error(await response.text());
                 await useStudioStore.getState().openProject(proj.id);
-              } catch (e) { window.alert(String(e)); }
+              } catch (e) {
+                useStudioStore.getState().setNotice({
+                  type: 'error',
+                  text: (e as Error).message || 'Không phân tích lại được bài giảng.',
+                });
+              }
             }}>Phân tích lại bài giảng</button>
           </div>
         )}

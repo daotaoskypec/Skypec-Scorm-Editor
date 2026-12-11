@@ -1,27 +1,75 @@
 import { ExportButton } from '../common/ExportButton.tsx';
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
   CheckCircle2,
   Download,
+  ExternalLink,
   RefreshCw,
   ShieldCheck,
+  Wrench,
   XCircle,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore.ts';
 import { ConverterCompatibilityReport } from '../../shared/types.ts';
 
 export const ValidatorConverterPanel: React.FC = () => {
-  const { activeProject, setActiveProjectPayload, openProject, setNotice } = useStudioStore();
+  const {
+    activeProject,
+    setActiveProjectPayload,
+    openProject,
+    openFileInCodeEditor,
+    setCenterTab,
+    setNotice,
+  } = useStudioStore();
   const [validating, setValidating] = useState(false);
-  const [targetVersion, setTargetVersion] = useState<'1.2' | '2004 3rd Edition'>('2004 3rd Edition');
+  const [targetVersion, setTargetVersion] = useState<'1.2' | '2004 3rd Edition'>(() =>
+    activeProject?.project.scormVersion === '1.2' ? '2004 3rd Edition' : '1.2'
+  );
   const [compatReport, setCompatReport] = useState<ConverterCompatibilityReport | null>(null);
   const [converting, setConverting] = useState(false);
+
+  useEffect(() => {
+    if (!activeProject) return;
+    setTargetVersion(activeProject.project.scormVersion === '1.2' ? '2004 3rd Edition' : '1.2');
+    setCompatReport(null);
+  }, [activeProject?.project.id, activeProject?.project.scormVersion]);
+
+  const checklist = useMemo(() => {
+    if (!activeProject) return [];
+    const proj = activeProject.project;
+    const issues = activeProject.latestValidation?.issues ?? [];
+    const hasCode = (prefix: string) =>
+      issues.some((i) => i.severity === 'Error' && i.code.startsWith(prefix));
+    return [
+      {
+        label: 'imsmanifest.xml tại thư mục gốc',
+        ok: !proj.nestedManifestWarning && !hasCode('MANIFEST_MISSING') && !hasCode('MANIFEST_NESTED'),
+      },
+      {
+        label: 'XML hợp lệ theo chuẩn SCORM',
+        ok: !hasCode('MANIFEST_XML_INVALID') && !hasCode('MANIFEST_NS') && !hasCode('MANIFEST_DEFAULT_ORG'),
+      },
+      {
+        label: 'Tệp khởi chạy SCO & Tài nguyên tồn tại',
+        ok: !hasCode('REF_MISSING') && !hasCode('MANIFEST_NO_LAUNCHABLE') && !hasCode('MANIFEST_HREF_MISSING'),
+      },
+      {
+        label: 'Không lỗi đường dẫn / chữ hoa-thường',
+        ok: !issues.some((i) => i.code === 'REF_CASE_MISMATCH' || i.code === 'REF_DANGLING_FILE'),
+      },
+      {
+        label: `Sẵn sàng xuất ZIP (${proj.scormVersion})`,
+        ok: (activeProject.latestValidation?.summary.errors ?? 0) === 0,
+      },
+    ];
+  }, [activeProject]);
 
   if (!activeProject) return null;
   const proj = activeProject.project;
   const report = activeProject.latestValidation;
+  const existingFileSet = new Set(activeProject.files.filter((f) => !f.isDirectory).map((f) => f.relPath));
 
   const runValidation = async () => {
     setValidating(true);
@@ -44,13 +92,22 @@ export const ValidatorConverterPanel: React.FC = () => {
   const autoRepair = async () => {
     setValidating(true);
     try {
-      const res = await fetch(`/api/projects/${proj.id}/auto-repair`, {method:'POST'});
+      const res = await fetch(`/api/projects/${proj.id}/auto-repair`, { method: 'POST' });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      if (!res.ok) throw new Error(data.error || 'Tự động sửa thất bại');
       setActiveProjectPayload(data.payload);
-      setNotice({type:'info',text:`Đã sửa ${data.changes.length} file: ${data.changes.join(', ') || 'không có'}. ${data.warnings.join(' ')}`});
-    } catch(e) {setNotice({type:'error',text:(e as Error).message});}
-    finally {setValidating(false);}
+      setNotice({
+        type: data.changes.length > 0 ? 'success' : 'info',
+        text:
+          data.changes.length > 0
+            ? `Đã tự động sửa ${data.changes.length} mục: ${data.changes.join(', ')}.`
+            : 'Không phát hiện lỗi nào cần sửa tự động.',
+      });
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      setValidating(false);
+    }
   };
 
   const fixNestedManifest = async () => {
@@ -60,6 +117,19 @@ export const ValidatorConverterPanel: React.FC = () => {
       setActiveProjectPayload(data.payload);
       setNotice({ type: 'success', text: 'Đã đưa imsmanifest.xml và nội dung về thư mục gốc workspace.' });
     }
+  };
+
+  const openIssueFile = (file: string) => {
+    const normalized = file.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (normalized.toLowerCase().endsWith('imsmanifest.xml')) {
+      setCenterTab('manifest');
+      return;
+    }
+    if (existingFileSet.has(normalized)) {
+      openFileInCodeEditor(proj.id, normalized);
+      return;
+    }
+    setNotice({ type: 'info', text: `Không tìm thấy tệp "${normalized}" trên ổ đĩa — bạn có thể kiểm tra trong Manifest hoặc tự sửa.` });
   };
 
   const exportValidationReport = (format: 'json' | 'html') => {
@@ -116,7 +186,38 @@ export const ValidatorConverterPanel: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 h-full overflow-y-auto bg-[var(--skypec-canvas)] p-6 space-y-8">
+    <div className="flex-1 h-full overflow-y-auto bg-[var(--skypec-canvas)] p-6 space-y-6">
+      {/* SCORM Readiness Checklist */}
+      <section className="p-4 rounded-lg border border-[var(--skypec-border)] bg-[var(--skypec-surface)] space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-display font-semibold text-sm text-[var(--skypec-ink)]">
+            Bảng kiểm tra mức độ sẵn sàng xuất gói LMS ({proj.scormVersion})
+          </div>
+          <span className="text-xs text-[var(--skypec-ink-muted)]">
+            Khi xuất ZIP, hệ thống tự động chuẩn hóa Manifest và loại bỏ tham chiếu mồ côi.
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
+          {checklist.map((item) => (
+            <div
+              key={item.label}
+              className={`flex items-center gap-2 p-2.5 rounded border ${
+                item.ok
+                  ? 'border-[#15803D]/30 bg-[#DCFCE7]/60 text-[#166534]'
+                  : 'border-[#F59E0B]/40 bg-[#FEF3C7]/60 text-[#92400E]'
+              }`}
+            >
+              {item.ok ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span className="font-medium leading-tight">{item.label}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
       {/* Validator Section */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -129,7 +230,7 @@ export const ValidatorConverterPanel: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {proj.nestedManifestWarning && (
               <button
                 type="button"
@@ -143,7 +244,7 @@ export const ValidatorConverterPanel: React.FC = () => {
               type="button"
               onClick={() => exportValidationReport('html')}
               disabled={!report}
-              className="px-3 py-1.5 rounded border border-[var(--skypec-border)] text-xs hover:bg-[var(--skypec-surface)] cursor-pointer"
+              className="px-3 py-1.5 rounded border border-[var(--skypec-border)] text-xs hover:bg-[var(--skypec-surface)] cursor-pointer disabled:opacity-50"
             >
               Xuất báo cáo HTML
             </button>
@@ -151,16 +252,24 @@ export const ValidatorConverterPanel: React.FC = () => {
               type="button"
               onClick={() => exportValidationReport('json')}
               disabled={!report}
-              className="px-3 py-1.5 rounded border border-[var(--skypec-border)] text-xs hover:bg-[var(--skypec-surface)] cursor-pointer"
+              className="px-3 py-1.5 rounded border border-[var(--skypec-border)] text-xs hover:bg-[var(--skypec-surface)] cursor-pointer disabled:opacity-50"
             >
               Xuất JSON
             </button>
-            <button type="button" disabled={validating} onClick={autoRepair} className="px-3 py-1.5 rounded bg-[#EECD2B] text-[#173549] font-semibold">Tự sửa SCORM 1.2</button>
+            <button
+              type="button"
+              disabled={validating}
+              onClick={autoRepair}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549] text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>Tự động sửa lỗi khả thi</span>
+            </button>
             <button
               type="button"
               disabled={validating}
               onClick={runValidation}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${validating ? 'animate-spin' : ''}`} />
               <span>{validating ? 'Đang kiểm tra...' : 'Chạy Validator'}</span>
@@ -169,7 +278,7 @@ export const ValidatorConverterPanel: React.FC = () => {
         </div>
 
         {report && (
-          <div className="grid grid-cols-4 gap-3 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]">
               <div className="text-[var(--skypec-ink-muted)]">Lỗi nghiêm trọng (Error)</div>
               <div className="text-xl font-bold tabular-nums text-[#B91C1C]">{report.summary.errors}</div>
@@ -198,6 +307,7 @@ export const ValidatorConverterPanel: React.FC = () => {
                   <th className="p-2.5">Mã &amp; Tệp</th>
                   <th className="p-2.5">Mô tả &amp; Nguyên nhân</th>
                   <th className="p-2.5">Cách khắc phục</th>
+                  <th className="p-2.5 text-right">Đi tới</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--skypec-border)]">
@@ -227,6 +337,16 @@ export const ValidatorConverterPanel: React.FC = () => {
                       <div className="text-[11px] text-[var(--skypec-ink-muted)] mt-0.5">{issue.cause}</div>
                     </td>
                     <td className="p-2.5 align-top text-[var(--skypec-ink-muted)]">{issue.howToFix}</td>
+                    <td className="p-2.5 align-top text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => openIssueFile(issue.file)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] hover:text-[#006C99] font-medium cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Mở tệp</span>
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -243,9 +363,14 @@ export const ValidatorConverterPanel: React.FC = () => {
       {/* Converter & Exporter Grid */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-4 border-t border-[var(--skypec-border)]">
         <div className="p-5 rounded-lg border border-[var(--skypec-border)] bg-[var(--skypec-surface)] space-y-4">
-          <div className="flex items-center gap-2">
-            <ArrowRightLeft className="w-4 h-4 text-[#006C99]" />
-            <h3 className="font-display font-semibold text-sm">Chuyển đổi chuẩn SCORM 1.2 ↔ 2004</h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ArrowRightLeft className="w-4 h-4 text-[#006C99]" />
+              <h3 className="font-display font-semibold text-sm">Chuyển đổi chuẩn SCORM 1.2 ↔ 2004</h3>
+            </div>
+            <span className="px-2 py-0.5 rounded bg-[var(--skypec-canvas)] border border-[var(--skypec-border)] text-[11px] font-mono">
+              Hiện tại: {proj.scormVersion}
+            </span>
           </div>
           <p className="text-xs text-[var(--skypec-ink-muted)]">
             Tạo bản sao dự án mới, chuyển đổi manifest, ánh xạ mô hình dữ liệu và nhúng cầu nối API tương thích. Không ghi đè gói gốc.
@@ -272,7 +397,7 @@ export const ValidatorConverterPanel: React.FC = () => {
                 type="button"
                 disabled={converting}
                 onClick={executeConversion}
-                className="px-3.5 py-2 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3.5 py-2 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 {converting ? 'Đang tạo bản sao...' : 'Tạo bản chuyển đổi'}
               </button>
@@ -308,7 +433,7 @@ export const ValidatorConverterPanel: React.FC = () => {
               <h3 className="font-display font-semibold text-sm">Xuất gói SCORM ZIP chuẩn LMS</h3>
             </div>
             <p className="text-xs text-[var(--skypec-ink-muted)]">
-              Đóng gói toàn bộ nội dung đang chỉnh sửa với <code>imsmanifest.xml</code> ở thư mục gốc, tự động loại bỏ bản sao lưu gốc, lịch sử snapshot và dữ liệu học viên thử nghiệm.
+              Đóng gói toàn bộ nội dung đang chỉnh sửa với <code>imsmanifest.xml</code> ở thư mục gốc, tự động chuẩn hóa thẻ SCORM 1.2/2004, loại bỏ bản sao lưu gốc và tệp tạm hệ thống.
             </p>
             <ul className="text-xs space-y-1 text-[var(--skypec-ink)] pt-2">
               <li>· Chuẩn đóng gói: {proj.scormVersion}</li>
@@ -317,7 +442,11 @@ export const ValidatorConverterPanel: React.FC = () => {
             </ul>
           </div>
 
-          <ExportButton projectId={proj.id} label={'Tải xuống gói SCORM (.zip)'} className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549] font-bold text-sm disabled:opacity-50" />
+          <ExportButton
+            projectId={proj.id}
+            label={'Tải xuống gói SCORM (.zip)'}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549] font-bold text-sm cursor-pointer disabled:opacity-50"
+          />
         </div>
       </section>
     </div>

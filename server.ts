@@ -16,7 +16,13 @@ import {
 } from './src/core/importer/scormImporter.ts';
 import { exportWorkspaceAsZip } from './src/core/exporter/scormExporter.ts';
 import { resolveConfinedPath } from './src/core/security/zipSecurity.ts';
-import { parseImsManifest, serializeUpdatedManifest, resolveWorkspaceLaunches } from './src/core/manifest/manifestParser.ts';
+import {
+  parseImsManifest,
+  serializeUpdatedManifest,
+  resolveWorkspaceLaunches,
+  updateManifestPathsAfterFileChange,
+  syncManifestFilesWithWorkspace,
+} from './src/core/manifest/manifestParser.ts';
 import {
   applyTextEditsToHtml,
   applyVisualPatchToHtml,
@@ -404,15 +410,20 @@ async function startServer() {
   app.delete('/api/projects/:id', (req, res) => {
     const proj = db.getProjectRow(req.params.id);
     if (!proj) {
-      res.status(404).json({ error: 'Project not found' });
+      res.status(404).json({ error: 'Không tìm thấy dự án để xóa.' });
       return;
     }
-    const projectDir = path.dirname(proj.workspacePath);
-    db.deleteProject(proj.id);
-    if (projectDir.startsWith(WORKSPACES_ROOT + path.sep) && fs.existsSync(projectDir)) {
-      fs.rmSync(projectDir, { recursive: true, force: true });
+    try {
+      const projectDir = path.resolve(path.dirname(proj.workspacePath));
+      const rootDir = path.resolve(WORKSPACES_ROOT);
+      db.deleteProject(proj.id);
+      if (projectDir.startsWith(rootDir + path.sep) && fs.existsSync(projectDir)) {
+        fs.rmSync(projectDir, { recursive: true, force: true });
+      }
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(500).json({ error: (e as Error).message });
     }
-    res.json({ ok: true });
   });
 
   app.get('/api/projects/:id/file', (req, res) => {
@@ -462,35 +473,96 @@ async function startServer() {
 
   app.post('/api/projects/:id/files/manage', (req, res) => {
     const proj = db.getProjectRow(req.params.id);
-    if (!proj) return res.status(404).json({ error: 'Project not found' });
-    const { action, relPath, newPath, isDirectory } = req.body as {
+    if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+    const { action, relPath, newPath, isDirectory, content } = req.body as {
       action: 'create' | 'rename' | 'copy' | 'delete';
       relPath: string;
       newPath?: string;
       isDirectory?: boolean;
+      content?: string;
     };
     try {
-      const src = resolveConfinedPath(proj.workspacePath, relPath);
+      const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (!cleanRel) {
+        return res.status(400).json({ error: 'Đường dẫn tệp/thư mục không hợp lệ.' });
+      }
+      const workspaceRoot = path.resolve(proj.workspacePath);
+      const src = resolveConfinedPath(proj.workspacePath, cleanRel);
+      if (src === workspaceRoot) {
+        return res.status(400).json({ error: 'Không thể thao tác trực tiếp trên thư mục gốc workspace.' });
+      }
+      const manifestRel = (proj.manifestPath || 'imsmanifest.xml').replace(/\\/g, '/').replace(/^\/+/, '');
+      const isManifestFile = cleanRel.toLowerCase() === manifestRel.toLowerCase();
+
+      const updateManifestXml = (
+        ops: Parameters<typeof updateManifestPathsAfterFileChange>[2]
+      ) => {
+        const mTarget = resolveConfinedPath(proj.workspacePath, manifestRel);
+        if (!fs.existsSync(mTarget) || !fs.statSync(mTarget).isFile()) return;
+        const rawXml = fs.readFileSync(mTarget, 'utf8');
+        const nextXml = updateManifestPathsAfterFileChange(rawXml, manifestRel, ops);
+        if (nextXml !== rawXml) {
+          fs.writeFileSync(mTarget, nextXml, 'utf8');
+        }
+      };
+
       if (action === 'create') {
+        if (fs.existsSync(src)) {
+          return res.status(400).json({ error: `Đường dẫn "${cleanRel}" đã tồn tại.` });
+        }
         if (isDirectory) {
           fs.mkdirSync(src, { recursive: true });
         } else {
           fs.mkdirSync(path.dirname(src), { recursive: true });
-          fs.writeFileSync(src, '', 'utf8');
+          fs.writeFileSync(src, typeof content === 'string' ? content : '', 'utf8');
         }
       } else if (action === 'delete') {
-        if (fs.existsSync(src)) {
-          fs.rmSync(src, { recursive: true, force: true });
+        if (isManifestFile) {
+          return res.status(400).json({ error: 'Không thể xóa tệp cấu trúc imsmanifest.xml.' });
         }
-      } else if (action === 'rename' && newPath) {
-        const dest = resolveConfinedPath(proj.workspacePath, newPath);
+        if (!fs.existsSync(src)) {
+          return res.status(404).json({ error: `Không tìm thấy "${cleanRel}" để xóa.` });
+        }
+        const stat = fs.lstatSync(src);
+        const targetIsDir = stat.isDirectory();
+        if (targetIsDir && manifestRel.startsWith(`${cleanRel}/`)) {
+          return res.status(400).json({ error: 'Không thể xóa thư mục đang chứa imsmanifest.xml.' });
+        }
+        fs.rmSync(src, { recursive: true, force: true });
+        updateManifestXml(targetIsDir ? { deletedPrefixes: [cleanRel] } : { deletedPaths: [cleanRel] });
+      } else if (action === 'rename') {
+        if (isManifestFile) {
+          return res.status(400).json({ error: 'Không thể đổi tên tệp cấu trúc imsmanifest.xml.' });
+        }
+        const cleanNew = String(newPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        if (!cleanNew) return res.status(400).json({ error: 'Thiếu đường dẫn mới.' });
+        if (!fs.existsSync(src)) {
+          return res.status(404).json({ error: `Không tìm thấy "${cleanRel}".` });
+        }
+        const dest = resolveConfinedPath(proj.workspacePath, cleanNew);
+        if (fs.existsSync(dest)) {
+          return res.status(400).json({ error: `Đường dẫn đích "${cleanNew}" đã tồn tại.` });
+        }
+        const srcIsDir = fs.lstatSync(src).isDirectory();
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.renameSync(src, dest);
-      } else if (action === 'copy' && newPath) {
-        const dest = resolveConfinedPath(proj.workspacePath, newPath);
+        updateManifestXml({ renamedFrom: cleanRel, renamedTo: cleanNew, isDirectory: srcIsDir });
+      } else if (action === 'copy') {
+        const cleanNew = String(newPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        if (!cleanNew) return res.status(400).json({ error: 'Thiếu đường dẫn bản sao.' });
+        if (!fs.existsSync(src)) {
+          return res.status(404).json({ error: `Không tìm thấy "${cleanRel}" để nhân bản.` });
+        }
+        const dest = resolveConfinedPath(proj.workspacePath, cleanNew);
+        if (fs.existsSync(dest)) {
+          return res.status(400).json({ error: `Đường dẫn đích "${cleanNew}" đã tồn tại.` });
+        }
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.cpSync(src, dest, { recursive: true });
+      } else {
+        return res.status(400).json({ error: 'Hành động quản lý tệp không hợp lệ.' });
       }
+
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -500,6 +572,66 @@ async function startServer() {
         sourceType: proj.sourceType,
       });
       res.json(loadFullProjectPayload(proj.id));
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+
+  app.post('/api/projects/:id/files/upload', upload.single('file'), (req, res) => {
+    const proj = db.getProjectRow(req.params.id);
+    if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+    if (!req.file) {
+      return res.status(400).json({ error: 'Vui lòng chọn tệp cần tải lên.' });
+    }
+    try {
+      const originalName = decodeMulterFilename(req.file.originalname || 'file.bin')
+        .replace(/\\/g, '/')
+        .split('/')
+        .pop() || 'file.bin';
+      const targetDir = String(req.body.targetDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const relPath = targetDir ? `${targetDir}/${originalName}` : originalName;
+      const dest = resolveConfinedPath(proj.workspacePath, relPath);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, req.file.buffer);
+      registerFilesInManifest(proj, [relPath]);
+      indexWorkspaceToDb({
+        db,
+        projectId: proj.id,
+        name: proj.name,
+        workspacePath: proj.workspacePath,
+        backupZipPath: proj.backupZipPath,
+        sourceType: proj.sourceType,
+      });
+      res.json({ ok: true, relPath, payload: loadFullProjectPayload(proj.id) });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+
+  app.post('/api/projects/:id/manifest/sync-files', (req, res) => {
+    const proj = db.getProjectRow(req.params.id);
+    if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+    try {
+      const manifestRel = proj.manifestPath || 'imsmanifest.xml';
+      const target = resolveConfinedPath(proj.workspacePath, manifestRel);
+      if (!fs.existsSync(target)) {
+        return res.status(404).json({ error: 'Không tìm thấy imsmanifest.xml trong dự án.' });
+      }
+      const files = db.listProjectFiles(proj.id).filter((f) => !f.isDirectory).map((f) => f.relPath);
+      const rawXml = fs.readFileSync(target, 'utf8');
+      const nextXml = syncManifestFilesWithWorkspace(rawXml, manifestRel, files);
+      if (nextXml !== rawXml) {
+        fs.writeFileSync(target, nextXml, 'utf8');
+        indexWorkspaceToDb({
+          db,
+          projectId: proj.id,
+          name: proj.name,
+          workspacePath: proj.workspacePath,
+          backupZipPath: proj.backupZipPath,
+          sourceType: proj.sourceType,
+        });
+      }
+      res.json({ ok: true, payload: loadFullProjectPayload(proj.id) });
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
     }
@@ -999,29 +1131,118 @@ async function startServer() {
     }
   });
 
-  app.post('/api/projects/:id/auto-repair', (req,res) => {
+  app.post('/api/projects/:id/quiz/create', (req, res) => {
     const proj = db.getProjectRow(req.params.id);
-    if (!proj) return res.status(404).json({error:'Không tìm thấy dự án'});
+    if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
     try {
-      const plan = planScorm12Repair(proj.workspacePath,proj.manifestPath);
+      const relPath = String((req.body as { filePath?: string })?.filePath || 'data/quiz-questions.json')
+        .replace(/\\/g, '/')
+        .replace(/^\/+/, '');
+      const target = resolveConfinedPath(proj.workspacePath, relPath);
+      if (fs.existsSync(target)) {
+        return res.status(400).json({ error: `Tệp ${relPath} đã tồn tại.` });
+      }
+      const starter = {
+        masteryScore: 80,
+        questions: [
+          {
+            id: 'Q1',
+            type: 'single_choice',
+            prompt: 'Câu hỏi kiểm tra kiến thức số 1?',
+            points: 10,
+            options: [
+              { id: 'a', text: 'Phương án đúng', isCorrect: true },
+              { id: 'b', text: 'Phương án sai', isCorrect: false },
+            ],
+            feedbackCorrect: 'Chính xác!',
+            feedbackIncorrect: 'Chưa chính xác, hãy xem lại bài giảng.',
+          },
+        ],
+      };
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, JSON.stringify(starter, null, 2), 'utf8');
+      registerFilesInManifest(proj, [relPath]);
+      indexWorkspaceToDb({
+        db,
+        projectId: proj.id,
+        name: proj.name,
+        workspacePath: proj.workspacePath,
+        backupZipPath: proj.backupZipPath,
+        sourceType: proj.sourceType,
+      });
+      res.json(loadFullProjectPayload(proj.id));
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+
+  app.post('/api/projects/:id/auto-repair', (req, res) => {
+    let proj = db.getProjectRow(req.params.id);
+    if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án' });
+    try {
+      const changedFiles: string[] = [];
+      // Flatten nested manifest first if present
+      if (proj.nestedManifestWarning && proj.manifestPath.includes('/')) {
+        const prefixDir = path.dirname(resolveConfinedPath(proj.workspacePath, proj.manifestPath));
+        const tempDir = proj.workspacePath + '_flatten_tmp';
+        fs.cpSync(prefixDir, tempDir, { recursive: true });
+        fs.rmSync(proj.workspacePath, { recursive: true, force: true });
+        fs.renameSync(tempDir, proj.workspacePath);
+        changedFiles.push('imsmanifest.xml (đã đưa về thư mục gốc)');
+        indexWorkspaceToDb({
+          db,
+          projectId: proj.id,
+          name: proj.name,
+          workspacePath: proj.workspacePath,
+          backupZipPath: proj.backupZipPath,
+          sourceType: proj.sourceType,
+        });
+        proj = db.getProjectRow(proj.id)!;
+      }
+
+      const plan = planScorm12Repair(proj.workspacePath, proj.manifestPath);
       if (plan.changes.size) {
         const id = `snap-${crypto.randomUUID()}`;
-        const dir = path.join(path.dirname(proj.workspacePath),'snapshots',id);
-        fs.mkdirSync(path.dirname(dir),{recursive:true});
-        fs.cpSync(proj.workspacePath,dir,{recursive:true,mode:fs.constants.COPYFILE_FICLONE});
-        db.db.prepare(`INSERT INTO project_versions (id, project_id, label, note, kind, file_count, snapshot_dir, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(id,proj.id,'Trước tự sửa SCORM','Bản sao an toàn','manual',proj.fileCount,dir,new Date().toISOString());
+        const dir = path.join(path.dirname(proj.workspacePath), 'snapshots', id);
+        fs.mkdirSync(path.dirname(dir), { recursive: true });
+        fs.cpSync(proj.workspacePath, dir, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
+        db.db
+          .prepare(
+            `INSERT INTO project_versions (id, project_id, label, note, kind, file_count, snapshot_dir, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(id, proj.id, 'Trước tự sửa SCORM', 'Bản sao an toàn', 'manual', proj.fileCount, dir, new Date().toISOString());
         try {
-          for (const [name,content] of plan.changes) fs.writeFileSync(resolveConfinedPath(proj.workspacePath,name),content,'utf8');
-          indexWorkspaceToDb({db,projectId:proj.id,name:proj.name,workspacePath:proj.workspacePath,backupZipPath:proj.backupZipPath,sourceType:proj.sourceType});
-        } catch(e) {
-          for (const name of plan.changes.keys()) fs.copyFileSync(resolveConfinedPath(dir,name),resolveConfinedPath(proj.workspacePath,name));
-          indexWorkspaceToDb({db,projectId:proj.id,name:proj.name,workspacePath:proj.workspacePath,backupZipPath:proj.backupZipPath,sourceType:proj.sourceType});
+          for (const [name, content] of plan.changes) {
+            fs.writeFileSync(resolveConfinedPath(proj.workspacePath, name), content, 'utf8');
+            changedFiles.push(name);
+          }
+          indexWorkspaceToDb({
+            db,
+            projectId: proj.id,
+            name: proj.name,
+            workspacePath: proj.workspacePath,
+            backupZipPath: proj.backupZipPath,
+            sourceType: proj.sourceType,
+          });
+        } catch (e) {
+          for (const name of plan.changes.keys()) {
+            fs.copyFileSync(resolveConfinedPath(dir, name), resolveConfinedPath(proj.workspacePath, name));
+          }
+          indexWorkspaceToDb({
+            db,
+            projectId: proj.id,
+            name: proj.name,
+            workspacePath: proj.workspacePath,
+            backupZipPath: proj.backupZipPath,
+            sourceType: proj.sourceType,
+          });
           throw e;
         }
       }
-      res.json({changes:[...plan.changes.keys()],warnings:plan.warnings,payload:loadFullProjectPayload(proj.id)});
-    } catch(e) {res.status(400).json({error:(e as Error).message});}
+      res.json({ changes: changedFiles, warnings: plan.warnings, payload: loadFullProjectPayload(proj.id) });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
   });
 
   app.post('/api/projects/:id/validate', (req, res) => {
@@ -1093,7 +1314,11 @@ async function startServer() {
     const newRoot = path.resolve(WORKSPACES_ROOT, newId);
     const newContent = path.join(newRoot, 'content');
     fs.mkdirSync(path.join(newRoot, 'snapshots'), { recursive: true });
-    fs.cpSync(payload.project.workspacePath, newContent, { recursive: true });
+    const sourceCopyDir =
+      payload.project.nestedManifestWarning && payload.project.manifestPath.includes('/')
+        ? path.dirname(resolveConfinedPath(payload.project.workspacePath, payload.project.manifestPath))
+        : payload.project.workspacePath;
+    fs.cpSync(sourceCopyDir, newContent, { recursive: true });
 
     const newManifestXml = convertManifestToTarget(payload.manifest, targetVersion);
     fs.writeFileSync(path.join(newContent, 'imsmanifest.xml'), newManifestXml, 'utf8');

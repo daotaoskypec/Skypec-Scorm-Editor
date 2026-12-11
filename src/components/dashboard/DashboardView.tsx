@@ -12,6 +12,7 @@ import { useStudioStore } from '../../store/useStudioStore.ts';
 import { StoragePanel } from './StoragePanel.tsx';
 import { t } from '../../shared/locales.ts';
 import { ProjectSummary } from '../../shared/types.ts';
+import { ConfirmDialog } from '../common/Modals.tsx';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -42,6 +43,8 @@ export const DashboardView: React.FC<{
   const [versionFilter, setVersionFilter] = useState<'all' | '1.2' | '2004' | 'html5'>('all');
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ProjectSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const dropInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleUploadZip = async (file: File) => {
@@ -63,15 +66,20 @@ export const DashboardView: React.FC<{
     }
   };
 
-  const handleDelete = async (proj: ProjectSummary) => {
-    if (!window.confirm(`Xóa dự án ${proj.courseTitle} và toàn bộ bản sao?`)) return;
+  const confirmDeleteProject = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
     try {
-      const res = await fetch(`/api/projects/${proj.id}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Không thể xóa dự án');
+      const res = await fetch(`/api/projects/${deleteTarget.id}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Không thể xóa dự án');
       await fetchProjects();
-      setNotice({ type: 'info', text: `Đã xóa dự án "${proj.courseTitle}".` });
+      setNotice({ type: 'success', text: `Đã xóa dự án "${deleteTarget.courseTitle}".` });
+      setDeleteTarget(null);
     } catch (e) {
       setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -340,7 +348,7 @@ export const DashboardView: React.FC<{
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDelete(p)}
+                            onClick={() => setDeleteTarget(p)}
                             aria-label={`${t(language, 'deleteProject')} ${p.courseTitle}`}
                             className="p-1.5 rounded border border-[var(--skypec-border)] hover:border-[#B91C1C] hover:text-[#B91C1C] text-[var(--skypec-ink-muted)] cursor-pointer"
                           >
@@ -356,6 +364,20 @@ export const DashboardView: React.FC<{
           )}
         </section>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Xóa dự án SCORM"
+        message={`Bạn có chắc muốn xóa dự án "${deleteTarget?.courseTitle ?? ''}" cùng toàn bộ tệp workspace, bản sao lưu và lịch sử snapshot?`}
+        warningText="Thao tác này không thể hoàn tác. Hãy xuất gói ZIP trước nếu bạn cần lưu trữ dự phòng."
+        confirmLabel="Xóa dự án"
+        danger
+        busy={deleting}
+        onConfirm={confirmDeleteProject}
+        onCancel={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+      />
     </main>
   );
 };

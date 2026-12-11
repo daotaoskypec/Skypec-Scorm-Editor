@@ -182,3 +182,193 @@ export const CreateHtml5Modal: React.FC<{
     </div>
   );
 };
+
+export const ConfirmDialog: React.FC<{
+  open: boolean;
+  title: string;
+  message: string;
+  warningText?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  busy?: boolean;
+  onConfirm: () => void | Promise<void>;
+  onCancel: () => void;
+}> = ({
+  open,
+  title,
+  message,
+  warningText,
+  confirmLabel = 'Xác nhận',
+  cancelLabel = 'Hủy',
+  danger = false,
+  busy = false,
+  onConfirm,
+  onCancel,
+}) => {
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !busy) onCancel();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="w-full max-w-md bg-[var(--skypec-canvas)] text-[var(--skypec-ink)] rounded-lg border border-[var(--skypec-border)] shadow-xl overflow-hidden"
+      >
+        <div
+          className={`flex items-center justify-between px-5 py-3.5 text-white ${
+            danger ? 'bg-[#B91C1C]' : 'bg-[#006C99]'
+          }`}
+        >
+          <h2 className="font-display font-semibold text-base">{title}</h2>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+            aria-label="Đóng hộp thoại"
+            className="p-1 rounded hover:bg-white/20 cursor-pointer disabled:opacity-50"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="p-5 space-y-3 text-sm">
+          <p className="leading-relaxed">{message}</p>
+          {warningText && (
+            <div className="p-3 rounded border border-[#F59E0B]/40 bg-[#FEF3C7] text-[#92400E] text-xs font-medium">
+              {warningText}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onCancel}
+              className="px-4 py-2 rounded border border-[var(--skypec-border)] hover:bg-[var(--skypec-surface)] cursor-pointer disabled:opacity-50"
+            >
+              {cancelLabel}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onConfirm}
+              className={`px-4 py-2 rounded text-white font-semibold cursor-pointer disabled:opacity-50 ${
+                danger ? 'bg-[#B91C1C] hover:bg-[#991B1B]' : 'bg-[#006C99] hover:bg-[#00587D]'
+              }`}
+            >
+              {busy ? 'Đang xử lý...' : confirmLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const PromptDialog: React.FC<{
+  open: boolean;
+  title: string;
+  label: string;
+  initialValue?: string;
+  placeholder?: string;
+  confirmLabel?: string;
+  busy?: boolean;
+  onSubmit: (value: string) => void | Promise<void>;
+  onCancel: () => void;
+}> = ({
+  open,
+  title,
+  label,
+  initialValue = '',
+  placeholder = '',
+  confirmLabel = 'Lưu',
+  busy = false,
+  onSubmit,
+  onCancel,
+}) => {
+  const [value, setValue] = useState(initialValue);
+
+  React.useEffect(() => {
+    if (open) setValue(initialValue);
+  }, [open, initialValue]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !busy) onCancel();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="w-full max-w-md bg-[var(--skypec-canvas)] text-[var(--skypec-ink)] rounded-lg border border-[var(--skypec-border)] shadow-xl overflow-hidden"
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 bg-[#006C99] text-white">
+          <h2 className="font-display font-semibold text-base">{title}</h2>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+            aria-label="Đóng hộp thoại"
+            className="p-1 rounded hover:bg-white/20 cursor-pointer disabled:opacity-50"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!busy && value.trim()) onSubmit(value.trim());
+          }}
+          className="p-5 space-y-4 text-sm"
+        >
+          <div>
+            <label htmlFor="studio-prompt-input" className="block font-medium mb-1">
+              {label}
+            </label>
+            <input
+              id="studio-prompt-input"
+              autoFocus
+              value={value}
+              placeholder={placeholder}
+              onChange={(e) => setValue(e.target.value)}
+              className="w-full px-3 py-2 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] font-mono text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onCancel}
+              className="px-4 py-2 rounded border border-[var(--skypec-border)] hover:bg-[var(--skypec-surface)] cursor-pointer disabled:opacity-50"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              disabled={busy || !value.trim()}
+              className="px-4 py-2 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {busy ? 'Đang xử lý...' : confirmLabel}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+

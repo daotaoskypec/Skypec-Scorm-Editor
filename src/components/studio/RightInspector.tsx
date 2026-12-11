@@ -18,6 +18,7 @@ import {
   Sliders,
   Sparkles,
   Terminal,
+  Trash2,
   Underline,
   Upload,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ import { useStudioStore } from '../../store/useStudioStore.ts';
 import { ButtonActionType } from '../../shared/types.ts';
 import { t } from '../../shared/locales.ts';
 import { flattenScos } from '../../core/manifest/manifestParser.ts';
+import { ConfirmDialog } from '../common/Modals.tsx';
 
 function postToVisualSandbox(message: unknown) {
   const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
@@ -59,6 +61,12 @@ export const RightInspector: React.FC = () => {
 
   const patchBusy = useRef(false);
   const [snapLabel, setSnapLabel] = useState('');
+  const [confirmSnap, setConfirmSnap] = useState<{
+    type: 'delete' | 'restore';
+    versionId: string;
+    label: string;
+  } | null>(null);
+  const [snapBusy, setSnapBusy] = useState(false);
   const [aiTask, setAiTask] = useState<'proofread' | 'rewrite' | 'quiz' | 'explain_code' | 'explain_validation' | 'translate'>('proofread');
   const [aiInput, setAiInput] = useState('');
   const [aiConsent, setAiConsent] = useState(false);
@@ -192,18 +200,31 @@ export const RightInspector: React.FC = () => {
     }
   };
 
-  const deleteSnapshot = async (versionId: string) => {
-    if (!window.confirm('Xóa bản chụp này? Không thể hoàn tác.')) return;
-    try { const res = await fetch(`/api/projects/${proj.id}/versions/${versionId}`,{method:'DELETE'}); const data=await res.json(); if(!res.ok)throw new Error(data.error); setActiveProjectPayload({...activeProject,versions:data.versions}); setNotice({type:'success',text:'Đã xóa bản chụp.'}); } catch(e){setNotice({type:'error',text:(e as Error).message});}
-  };
-  const restoreSnapshot = async (versionId: string) => {
-    if (!window.confirm('Khôi phục sẽ thay thế nội dung hiện tại. Bạn đã lưu bản chụp cần thiết chưa?')) return;
-    const res = await fetch(`/api/projects/${proj.id}/versions/${versionId}/restore`, { method: 'POST' });
-    const data = await res.json();
-    if (res.ok) {
-      setActiveProjectPayload(data);
-      reloadPlayer();
-      setNotice({ type: 'success', text: 'Đã khôi phục toàn bộ dự án từ bản chụp đã chọn.' });
+  const handleConfirmSnapAction = async () => {
+    if (!confirmSnap || snapBusy) return;
+    setSnapBusy(true);
+    try {
+      if (confirmSnap.type === 'delete') {
+        const res = await fetch(`/api/projects/${proj.id}/versions/${confirmSnap.versionId}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Không thể xóa bản chụp.');
+        setActiveProjectPayload({ ...activeProject, versions: data.versions });
+        setNotice({ type: 'success', text: `Đã xóa bản chụp "${confirmSnap.label}".` });
+      } else {
+        const res = await fetch(`/api/projects/${proj.id}/versions/${confirmSnap.versionId}/restore`, {
+          method: 'POST',
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Không thể khôi phục bản chụp.');
+        setActiveProjectPayload(data);
+        reloadPlayer();
+        setNotice({ type: 'success', text: `Đã khôi phục toàn bộ dự án từ "${confirmSnap.label}".` });
+      }
+      setConfirmSnap(null);
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      setSnapBusy(false);
     }
   };
 
@@ -1138,15 +1159,26 @@ export const RightInspector: React.FC = () => {
                   <div className="text-[13px] text-[var(--skypec-ink-muted)] tabular-nums">
                     {new Date(v.createdAt).toLocaleString('vi-VN')} · {v.fileCount} tệp
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => restoreSnapshot(v.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#006C99] hover:text-white cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Khôi phục bản này</span>
-                  </button>
-                  {v.kind !== 'initial_backup' && <button type="button" onClick={()=>deleteSnapshot(v.id)} className="ml-2 text-red-600">Xóa bản chụp</button>}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmSnap({ type: 'restore', versionId: v.id, label: v.label })}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--skypec-border)] hover:bg-[#006C99] hover:text-white cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Khôi phục bản này</span>
+                    </button>
+                    {v.kind !== 'initial_backup' && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmSnap({ type: 'delete', versionId: v.id, label: v.label })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#B91C1C]/40 text-[#B91C1C] hover:bg-[#FEE2E2] cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Xóa</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1207,6 +1239,28 @@ export const RightInspector: React.FC = () => {
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(confirmSnap)}
+        title={confirmSnap?.type === 'delete' ? 'Xóa bản chụp phiên bản' : 'Khôi phục phiên bản'}
+        message={
+          confirmSnap?.type === 'delete'
+            ? `Bạn có chắc muốn xóa bản chụp "${confirmSnap.label}"?`
+            : `Khôi phục bản chụp "${confirmSnap?.label ?? ''}" sẽ thay thế toàn bộ tệp nội dung hiện tại trong workspace.`
+        }
+        warningText={
+          confirmSnap?.type === 'delete'
+            ? 'Thao tác này không thể hoàn tác.'
+            : 'Hãy chụp một bản mới trước nếu bạn muốn giữ lại các chỉnh sửa hiện tại.'
+        }
+        confirmLabel={confirmSnap?.type === 'delete' ? 'Xóa bản chụp' : 'Khôi phục ngay'}
+        danger={confirmSnap?.type === 'delete'}
+        busy={snapBusy}
+        onConfirm={handleConfirmSnapAction}
+        onCancel={() => {
+          if (!snapBusy) setConfirmSnap(null);
+        }}
+      />
     </aside>
   );
 };

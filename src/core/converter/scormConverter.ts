@@ -84,6 +84,14 @@ export function analyzeConversionCompatibility(
   };
 }
 
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export function convertManifestToTarget(
   manifest: ParsedManifest,
   targetVersion: '1.2' | '2004 3rd Edition'
@@ -93,9 +101,23 @@ export function convertManifestToTarget(
   clone.metadata.schema = 'ADL SCORM';
   clone.metadata.schemaversion = targetVersion;
 
+  if (targetVersion === '1.2') {
+    const cleanItems = (items: ParsedManifest['organizations'][number]['items']) => {
+      for (const item of items) {
+        delete item.sequencing;
+        delete item.completionThreshold;
+        if (item.children.length > 0) cleanItems(item.children);
+      }
+    };
+    for (const org of clone.organizations) cleanItems(org.items);
+  }
+
+  const safeId = escapeXmlAttr(clone.identifier || 'MANIFEST_01');
+  const safeVer = escapeXmlAttr(clone.version || '1.0');
+
   if (targetVersion === '2004 3rd Edition') {
     clone.rawXml = `<?xml version="1.0" encoding="UTF-8"?>
-<manifest identifier="${clone.identifier}" version="${clone.version || '1.0'}"
+<manifest identifier="${safeId}" version="${safeVer}"
   xmlns="http://www.imsglobal.org/xsd/imscp_v1p1"
   xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_v1p3"
   xmlns:adlseq="http://www.adlnet.org/xsd/adlseq_v1p3"
@@ -104,7 +126,7 @@ export function convertManifestToTarget(
 </manifest>`;
   } else {
     clone.rawXml = `<?xml version="1.0" encoding="UTF-8"?>
-<manifest identifier="${clone.identifier}" version="${clone.version || '1.0'}"
+<manifest identifier="${safeId}" version="${safeVer}"
   xmlns="http://www.imsproject.org/xsd/imscp_rootv1p1p2"
   xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_rootv1p2"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">

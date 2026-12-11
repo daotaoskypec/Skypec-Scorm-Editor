@@ -164,6 +164,8 @@ interface StudioState {
   redoCodeEdit: (relPath: string) => void;
   saveCodeFile: (projectId: string, relPath: string) => Promise<void>;
   closeCodeTab: (relPath: string) => void;
+  syncAfterFileDelete: (deletedPath: string, isDirectory?: boolean) => void;
+  syncAfterFileRename: (oldPath: string, newPath: string, isDirectory?: boolean) => void;
 
   setActiveScoId: (scoId: string | null) => void;
   setPlayerPlaying: (playing: boolean) => void;
@@ -414,6 +416,43 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return { openTabs: remaining, activeCodePath: nextActive };
     }),
 
+  syncAfterFileDelete: (deletedPath, isDirectory) =>
+    set((s) => {
+      const clean = deletedPath.replace(/^\/+|\/+$/g, '');
+      const matches = (p: string) => p === clean || (Boolean(isDirectory) && p.startsWith(`${clean}/`));
+      const remainingTabs = s.openTabs.filter((t) => !matches(t.relPath));
+      const nextActive =
+        s.activeCodePath && matches(s.activeCodePath)
+          ? remainingTabs[remainingTabs.length - 1]?.relPath ?? null
+          : s.activeCodePath;
+      const clearVisual = Boolean(s.visualFilePath && matches(s.visualFilePath));
+      return {
+        openTabs: remainingTabs,
+        activeCodePath: nextActive,
+        ...(clearVisual
+          ? { visualFilePath: null, visualSelection: null, visualDraft: null, visualOriginalText: '' }
+          : {}),
+        playerKey: s.playerKey + 1,
+      };
+    }),
+
+  syncAfterFileRename: (oldPath, newPath, isDirectory) =>
+    set((s) => {
+      const from = oldPath.replace(/^\/+|\/+$/g, '');
+      const to = newPath.replace(/^\/+|\/+$/g, '');
+      const remap = (p: string) => {
+        if (p === from) return to;
+        if (isDirectory && p.startsWith(`${from}/`)) return `${to}${p.slice(from.length)}`;
+        return p;
+      };
+      return {
+        openTabs: s.openTabs.map((t) => ({ ...t, relPath: remap(t.relPath) })),
+        activeCodePath: s.activeCodePath ? remap(s.activeCodePath) : null,
+        visualFilePath: s.visualFilePath ? remap(s.visualFilePath) : null,
+        playerKey: s.playerKey + 1,
+      };
+    }),
+
   setActiveScoId: (activeScoId) => set((s) => ({ activeScoId, playerKey: s.playerKey + 1 })),
   setPlayerPlaying: (playerPlaying) => set({ playerPlaying }),
   reloadPlayer: () => set((s) => ({ playerKey: s.playerKey + 1, playerPlaying: true })),
@@ -510,13 +549,29 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }),
 
   updateVisualDraft: (patch) =>
-    set((s) => ({
-      visualDraft: s.visualDraft ? {
-        ...s.visualDraft, ...patch,
-        textModified: s.visualDraft.textModified || Object.prototype.hasOwnProperty.call(patch, 'textContent'),
-        changedStyles: { ...s.visualDraft.changedStyles, ...Object.fromEntries(Object.entries(patch).filter(([k,v]) => typeof v === 'string' && ['color','backgroundColor','fontSize','fontFamily','opacity','letterSpacing','lineHeight','borderColor','borderWidth','borderStyle','boxShadow','textAlign','fontWeight','fontStyle','textDecoration','position','left','top','width','height','zIndex','borderRadius','padding','display'].includes(k))) },
-      } : null,
-    })),
+    set((s) => {
+      if (!s.visualDraft) return {};
+      const styleKeys = new Set([
+        'color', 'backgroundColor', 'fontSize', 'fontFamily', 'opacity', 'letterSpacing',
+        'lineHeight', 'borderColor', 'borderWidth', 'borderStyle', 'boxShadow', 'textAlign',
+        'fontWeight', 'fontStyle', 'textDecoration', 'position', 'left', 'top', 'width',
+        'height', 'zIndex', 'borderRadius', 'padding', 'display',
+      ]);
+      const nextChanged: Record<string, string> = { ...s.visualDraft.changedStyles };
+      for (const [k, v] of Object.entries(patch)) {
+        if (typeof v === 'string' && styleKeys.has(k)) {
+          nextChanged[k] = v;
+        }
+      }
+      return {
+        visualDraft: {
+          ...s.visualDraft,
+          ...patch,
+          textModified: s.visualDraft.textModified || Object.prototype.hasOwnProperty.call(patch, 'textContent'),
+          changedStyles: nextChanged,
+        },
+      };
+    }),
 
   setVisualInteractionMode: (visualInteractionMode) => set({ visualInteractionMode }),
 

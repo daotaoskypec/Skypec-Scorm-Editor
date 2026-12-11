@@ -312,6 +312,28 @@ export function parseImsManifest(rawXml: string): ParsedManifest {
   };
 }
 
+function normalizeRelPath(p: string): string {
+  return p
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/^\/+/, '');
+}
+
+export function isoDurationToScorm12Time(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^\d{2,4}:\d{2}:\d{2}(?:\.\d{1,2})?$/.test(trimmed)) return trimmed;
+  const m = trimmed.match(/^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i);
+  if (!m) return trimmed;
+  const days = Number(m[1] || 0);
+  const hours = Number(m[2] || 0) + days * 24;
+  const mins = Number(m[3] || 0);
+  const secs = Number(m[4] || 0);
+  const hStr = String(hours).padStart(4, '0');
+  const mStr = String(mins).padStart(2, '0');
+  const sStr = secs.toFixed(2).padStart(5, '0');
+  return `${hStr}:${mStr}:${sStr}`;
+}
+
 /**
  * Updates editable fields on an existing imsmanifest.xml while preserving unknown XML tags,
  * custom namespaces, and extension attributes.
@@ -326,11 +348,28 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
     Object.keys(parsed).find((k) => k === 'manifest' || k.endsWith(':manifest')) ?? 'manifest';
   const manifestNode = ((parsed[manifestKey] as Record<string, unknown>) ?? {}) as Record<string, unknown>;
 
-  manifestNode['@_identifier'] = updated.identifier;
+  manifestNode['@_identifier'] = updated.identifier || 'MANIFEST_01';
   if (updated.version) manifestNode['@_version'] = updated.version;
   if (updated.xmlBase) manifestNode['@_xml:base'] = updated.xmlBase;
 
   const is2004 = updated.scormVersion.startsWith('2004');
+
+  if (!is2004) {
+    if (!manifestNode['@_xmlns']) {
+      manifestNode['@_xmlns'] = 'http://www.imsproject.org/xsd/imscp_rootv1p1p2';
+    }
+    manifestNode['@_xmlns:adlcp'] = 'http://www.adlnet.org/xsd/adlcp_rootv1p2';
+    delete manifestNode['@_xmlns:adlseq'];
+    delete manifestNode['@_xmlns:adlnav'];
+    delete manifestNode['@_xmlns:imsss'];
+  } else {
+    if (!manifestNode['@_xmlns']) {
+      manifestNode['@_xmlns'] = 'http://www.imsglobal.org/xsd/imscp_v1p1';
+    }
+    if (!manifestNode['@_xmlns:adlcp']) {
+      manifestNode['@_xmlns:adlcp'] = 'http://www.adlnet.org/xsd/adlcp_v1p3';
+    }
+  }
 
   // Ensure standard metadata
   const metaKey = Object.keys(manifestNode).find((k) => k === 'metadata' || k.endsWith(':metadata')) ?? 'metadata';
@@ -343,12 +382,18 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
   const orgsKey =
     Object.keys(manifestNode).find((k) => k === 'organizations' || k.endsWith(':organizations')) ?? 'organizations';
   const orgsNode = ((manifestNode[orgsKey] as Record<string, unknown>) ?? {}) as Record<string, unknown>;
-  orgsNode['@_default'] = updated.defaultOrganization;
+  const validDefaultOrg =
+    updated.defaultOrganization && updated.organizations.some((o) => o.identifier === updated.defaultOrganization)
+      ? updated.defaultOrganization
+      : updated.organizations[0]?.identifier || '';
+  if (validDefaultOrg) {
+    orgsNode['@_default'] = validDefaultOrg;
+  }
 
   const mapItemToXml = (item: ManifestItem): Record<string, unknown> => {
     const out: Record<string, unknown> = {
       '@_identifier': item.identifier,
-      '@_isvisible': item.isvisible ? 'true' : 'false',
+      '@_isvisible': item.isvisible !== false ? 'true' : 'false',
       title: item.title,
     };
     if (item.identifierref) out['@_identifierref'] = item.identifierref;
@@ -357,7 +402,13 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
       out['adlcp:masteryscore'] = String(item.masteryScore);
     }
     if (!is2004 && item.maxTimeAllowed) {
-      out['adlcp:maxtimeallowed'] = item.maxTimeAllowed;
+      out['adlcp:maxtimeallowed'] = isoDurationToScorm12Time(item.maxTimeAllowed);
+    }
+    if (!is2004 && item.timeLimitAction) {
+      out['adlcp:timelimitaction'] = item.timeLimitAction;
+    }
+    if (!is2004 && item.dataFromLMS) {
+      out['adlcp:datafromlms'] = item.dataFromLMS;
     }
     if (item.children.length > 0) {
       out['item'] = item.children.map(mapItemToXml);
@@ -365,12 +416,17 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
     return out;
   };
 
-  orgsNode['organization'] = updated.organizations.map((org) => ({
-    '@_identifier': org.identifier,
-    ...(org.structure ? { '@_structure': org.structure } : {}),
-    title: org.title,
-    item: org.items.map(mapItemToXml),
-  }));
+  orgsNode['organization'] = updated.organizations.map((org) => {
+    const orgOut: Record<string, unknown> = {
+      '@_identifier': org.identifier,
+      ...(org.structure ? { '@_structure': org.structure } : {}),
+      title: org.title,
+    };
+    if (org.items.length > 0) {
+      orgOut['item'] = org.items.map(mapItemToXml);
+    }
+    return orgOut;
+  });
   manifestNode[orgsKey] = orgsNode;
 
   // Update resources
@@ -390,10 +446,10 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
     if (r.href) out['@_href'] = r.href;
     if (r.xmlBase) out['@_xml:base'] = r.xmlBase;
     if (r.files.length > 0) {
-      out['file'] = r.files.map((f) => ({ '@_href': f }));
+      out['file'] = Array.from(new Set(r.files)).map((f) => ({ '@_href': f }));
     }
     if (r.dependencies.length > 0) {
-      out['dependency'] = r.dependencies.map((d) => ({ '@_identifierref': d }));
+      out['dependency'] = Array.from(new Set(r.dependencies)).map((d) => ({ '@_identifierref': d }));
     }
     return out;
   });
@@ -408,6 +464,7 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
     format: true,
     indentBy: '  ',
     suppressEmptyNode: true,
+    suppressBooleanAttributes: false,
   });
 
   const body = builder.build(parsed);
@@ -435,12 +492,17 @@ export function flattenScos(organizations: ManifestOrganization[]): ManifestItem
 /** Resolve launch paths against the package file index, without rewriting manifest XML. */
 export function resolveWorkspaceLaunches(manifest: ParsedManifest, manifestPath: string, files: string[]): ParsedManifest {
   const available = new Set(files);
-  const resources = new Map(manifest.resources.map(r => [r.identifier, r]));
+  const lowerMap = new Map<string, string>();
+  for (const f of files) {
+    lowerMap.set(f.normalize('NFC').toLowerCase(), f);
+  }
+  const resources = new Map(manifest.resources.map((r) => [r.identifier, r]));
   const root = 'https://scorm.invalid/';
   const base = new URL(manifestPath.split('/').map(encodeURIComponent).join('/'), root);
   const safe = (value: string, parent: URL): URL => {
-    if (/^(?:[a-z][a-z0-9+.-]*:|\/|\\)/i.test(value) || value.includes('\\')) throw new Error('External or absolute launch path');
-    const u = new URL(value, parent);
+    const clean = value.replace(/\\/g, '/');
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(clean)) throw new Error('External or absolute launch path');
+    const u = new URL(clean, parent);
     if (u.origin !== new URL(root).origin) throw new Error('External launch path');
     return u;
   };
@@ -454,9 +516,164 @@ export function resolveWorkspaceLaunches(manifest: ParsedManifest, manifestPath:
       if (r.xmlBase) parent = safe(r.xmlBase, parent);
       const u = safe(r.href, parent);
       const rel = decodeURIComponent(u.pathname.slice(1));
-      if (!available.has(rel) || !/\.html?$/i.test(rel)) throw new Error('Launch HTML not found: ' + rel);
-      item.launchUrl = rel;
-    } catch (e) { manifest.parseWarnings.push(`${item.identifier}: ${String(e)}`); }
+      const matched = available.has(rel) ? rel : lowerMap.get(rel.normalize('NFC').toLowerCase());
+      if (!matched || !/\.html?$/i.test(matched)) throw new Error('Launch HTML not found: ' + rel);
+      item.launchUrl = matched;
+    } catch (e) {
+      manifest.parseWarnings.push(`${item.identifier}: ${String(e)}`);
+    }
   }
   return manifest;
 }
+
+/**
+ * Updates <file href="..."/> and <resource href="..."/> entries inside raw manifest XML
+ * when workspace files are deleted or renamed/moved.
+ */
+export function updateManifestPathsAfterFileChange(
+  rawXml: string,
+  manifestRelPath: string,
+  ops: {
+    deletedPaths?: string[];
+    deletedPrefixes?: string[];
+    renamedFrom?: string;
+    renamedTo?: string;
+    isDirectory?: boolean;
+  }
+): string {
+  if (!rawXml.trim()) return rawXml;
+  try {
+    const parsed = parseImsManifest(rawXml);
+    const manifestDir = manifestRelPath.includes('/') ? manifestRelPath.slice(0, manifestRelPath.lastIndexOf('/')) : '';
+
+    const toManifestSpace = (workspaceRel: string): string => {
+      const clean = normalizeRelPath(workspaceRel);
+      if (manifestDir && clean.startsWith(`${manifestDir}/`)) {
+        return clean.slice(manifestDir.length + 1);
+      }
+      return clean;
+    };
+
+    const deletedSet = new Set((ops.deletedPaths ?? []).map(toManifestSpace));
+    const deletedPrefixes = (ops.deletedPrefixes ?? []).map((p) => {
+      const s = toManifestSpace(p).replace(/\/+$/, '');
+      return s ? `${s}/` : '';
+    }).filter(Boolean);
+
+    const isDeleted = (href: string): boolean => {
+      const norm = normalizeRelPath(href).split('?')[0].split('#')[0];
+      if (deletedSet.has(norm)) return true;
+      return deletedPrefixes.some((pref) => norm.startsWith(pref));
+    };
+
+    const renamedFromSpace = ops.renamedFrom ? toManifestSpace(ops.renamedFrom).replace(/\/+$/, '') : '';
+    const renamedToSpace = ops.renamedTo ? toManifestSpace(ops.renamedTo).replace(/\/+$/, '') : '';
+
+    const remapPath = (href: string): string => {
+      if (!renamedFromSpace || !renamedToSpace) return href;
+      const [basePart, suffix = ''] = href.split(/([?#].*)/, 2);
+      const norm = normalizeRelPath(basePart);
+      if (norm === renamedFromSpace) return renamedToSpace + suffix;
+      if (ops.isDirectory && norm.startsWith(`${renamedFromSpace}/`)) {
+        return `${renamedToSpace}${norm.slice(renamedFromSpace.length)}${suffix}`;
+      }
+      return href;
+    };
+
+    let changed = false;
+    for (const r of parsed.resources) {
+      const base = r.xmlBase ? `${r.xmlBase.replace(/\/+$/, '')}/` : '';
+      const fullPath = (rel: string) => normalizeRelPath(`${base}${rel}`);
+
+      if (r.href) {
+        const nextHref = remapPath(r.href);
+        if (nextHref !== r.href) {
+          r.href = nextHref;
+          changed = true;
+        }
+      }
+
+      const nextFiles: string[] = [];
+      for (const f of r.files) {
+        if (isDeleted(fullPath(f))) {
+          changed = true;
+          continue;
+        }
+        const remapped = remapPath(f);
+        if (remapped !== f) changed = true;
+        if (!nextFiles.includes(remapped)) nextFiles.push(remapped);
+      }
+      if (nextFiles.length !== r.files.length) changed = true;
+      r.files = nextFiles;
+    }
+
+    if (!changed) return rawXml;
+    return serializeUpdatedManifest(parsed);
+  } catch {
+    return rawXml;
+  }
+}
+
+/**
+ * Synchronizes <resource><file href="..."/></resource> entries in imsmanifest.xml with
+ * actual files present in the workspace (removes missing files and adds missing assets).
+ */
+export function syncManifestFilesWithWorkspace(
+  rawXml: string,
+  manifestRelPath: string,
+  workspaceFiles: string[]
+): string {
+  const parsed = parseImsManifest(rawXml);
+  const manifestDir = manifestRelPath.includes('/') ? manifestRelPath.slice(0, manifestRelPath.lastIndexOf('/')) : '';
+  const relToManifest = workspaceFiles
+    .map((p) => normalizeRelPath(p))
+    .filter((p) => p.toLowerCase() !== normalizeRelPath(manifestRelPath).toLowerCase())
+    .map((p) => (manifestDir && p.startsWith(`${manifestDir}/`) ? p.slice(manifestDir.length + 1) : p));
+
+  const fileSet = new Set(relToManifest);
+  const lowerMap = new Map<string, string>();
+  for (const f of relToManifest) {
+    lowerMap.set(f.normalize('NFC').toLowerCase(), f);
+  }
+
+  const allReferencedFiles = new Set<string>();
+  for (const r of parsed.resources) {
+    const base = r.xmlBase ? `${normalizeRelPath(r.xmlBase).replace(/\/+$/, '')}/` : '';
+    if (r.href) {
+      const cleanHref = normalizeRelPath(`${base}${r.href}`).split('?')[0].split('#')[0];
+      const matchedHref = fileSet.has(cleanHref) ? cleanHref : lowerMap.get(cleanHref.normalize('NFC').toLowerCase());
+      if (matchedHref && !r.xmlBase) {
+        r.href = matchedHref;
+      }
+    }
+
+    const nextFiles: string[] = [];
+    for (const f of r.files) {
+      const cleanF = normalizeRelPath(`${base}${f}`).split('?')[0].split('#')[0];
+      const matched = fileSet.has(cleanF) ? cleanF : lowerMap.get(cleanF.normalize('NFC').toLowerCase());
+      if (matched) {
+        const stored = base && matched.startsWith(base) ? matched.slice(base.length) : matched;
+        if (!nextFiles.includes(stored)) nextFiles.push(stored);
+        allReferencedFiles.add(matched);
+      }
+    }
+    r.files = nextFiles;
+  }
+
+  const primaryResource = parsed.resources.find((r) => r.scormType === 'sco') ?? parsed.resources[0];
+  if (primaryResource) {
+    for (const f of relToManifest) {
+      if (f === 'imsmanifest.xml') continue;
+      if (!allReferencedFiles.has(f)) {
+        const base = primaryResource.xmlBase ? `${normalizeRelPath(primaryResource.xmlBase).replace(/\/+$/, '')}/` : '';
+        const stored = base && f.startsWith(base) ? f.slice(base.length) : f;
+        if (!primaryResource.files.includes(stored)) {
+          primaryResource.files.push(stored);
+        }
+      }
+    }
+  }
+
+  return serializeUpdatedManifest(parsed);
+}
+
