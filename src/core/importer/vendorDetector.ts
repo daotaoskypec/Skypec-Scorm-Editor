@@ -1,4 +1,4 @@
-import { SupportLevel, VendorDetectionResult, VendorName } from '../../shared/types';
+import { SupportLevel, VendorDetectionResult, VendorName } from '../../shared/types.ts';
 
 export interface FileSignatureInput {
   relPath: string;

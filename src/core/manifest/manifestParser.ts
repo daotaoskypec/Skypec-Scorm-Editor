@@ -7,8 +7,8 @@ import {
   ManifestSequencing,
   ParsedManifest,
   ScormVersion,
-} from '../../shared/types';
-import { validateXmlSafety } from '../security/xmlSecurity';
+} from '../../shared/types.ts';
+import { validateXmlSafety } from '../security/xmlSecurity.ts';
 
 const parserOptions = {
   ignoreAttributes: false,
@@ -30,7 +30,7 @@ function findTagByLocalName(obj: Record<string, unknown>, localName: string): un
   if (!obj || typeof obj !== 'object') return undefined;
   if (localName in obj) return obj[localName];
   for (const key of Object.keys(obj)) {
-    if (key.endsWith(`:${localName}`)) {
+    if (!key.startsWith('@_') && key.endsWith(`:${localName}`)) {
       return obj[key];
     }
   }
@@ -219,7 +219,7 @@ export function parseImsManifest(rawXml: string): ParsedManifest {
     const resId = String(r['@_identifier'] ?? '');
     const resType = String(r['@_type'] ?? 'webcontent');
     const scormTypeAttr = String(
-      r['@_adlcp:scormtype'] ?? r['@_adlcp:scormType'] ?? r['@_scormType'] ?? r['@_scormtype'] ?? 'unknown'
+      r['@_adlcp:scormtype'] ?? r['@_adlcp:scormType'] ?? r['@_scormType'] ?? r['@_scormtype'] ?? Object.entries(r).find(([k]) => /^@_[^:]+:scormtype$/i.test(k))?.[1] ?? 'unknown'
     ).toLowerCase();
 
     const scormType: 'sco' | 'asset' | 'unknown' =
@@ -430,4 +430,33 @@ export function flattenScos(organizations: ManifestOrganization[]): ManifestItem
     walk(org.items);
   }
   return result;
+}
+
+/** Resolve launch paths against the package file index, without rewriting manifest XML. */
+export function resolveWorkspaceLaunches(manifest: ParsedManifest, manifestPath: string, files: string[]): ParsedManifest {
+  const available = new Set(files);
+  const resources = new Map(manifest.resources.map(r => [r.identifier, r]));
+  const root = 'https://scorm.invalid/';
+  const base = new URL(manifestPath.split('/').map(encodeURIComponent).join('/'), root);
+  const safe = (value: string, parent: URL): URL => {
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/|\\)/i.test(value) || value.includes('\\')) throw new Error('External or absolute launch path');
+    const u = new URL(value, parent);
+    if (u.origin !== new URL(root).origin) throw new Error('External launch path');
+    return u;
+  };
+  for (const item of flattenScos(manifest.organizations)) {
+    const r = resources.get(item.identifierref ?? '');
+    item.launchUrl = undefined;
+    if (!r?.href) continue;
+    try {
+      let parent = base;
+      if (manifest.xmlBase) parent = safe(manifest.xmlBase, parent);
+      if (r.xmlBase) parent = safe(r.xmlBase, parent);
+      const u = safe(r.href, parent);
+      const rel = decodeURIComponent(u.pathname.slice(1));
+      if (!available.has(rel) || !/\.html?$/i.test(rel)) throw new Error('Launch HTML not found: ' + rel);
+      item.launchUrl = rel;
+    } catch (e) { manifest.parseWarnings.push(`${item.identifier}: ${String(e)}`); }
+  }
+  return manifest;
 }

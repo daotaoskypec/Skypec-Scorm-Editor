@@ -1,6 +1,6 @@
 import React,{useState} from 'react';
 import {Download} from 'lucide-react';
-import {useStudioStore} from '../../store/useStudioStore';
+import {useStudioStore} from '../../store/useStudioStore.ts';
 export function ExportButton({projectId,label,className}:{projectId:string;label:string;className:string}){
  const [busy,setBusy]=useState(false);const setNotice=useStudioStore(s=>s.setNotice);
  async function run(){if(busy)return;setBusy(true);try{

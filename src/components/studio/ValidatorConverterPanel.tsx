@@ -1,4 +1,4 @@
-import { ExportButton } from '../common/ExportButton';
+import { ExportButton } from '../common/ExportButton.tsx';
 import React, { useState } from 'react';
 import {
   AlertTriangle,
@@ -9,8 +9,8 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore';
-import { ConverterCompatibilityReport } from '../../shared/types';
+import { useStudioStore } from '../../store/useStudioStore.ts';
+import { ConverterCompatibilityReport } from '../../shared/types.ts';
 
 export const ValidatorConverterPanel: React.FC = () => {
   const { activeProject, setActiveProjectPayload, openProject, setNotice } = useStudioStore();

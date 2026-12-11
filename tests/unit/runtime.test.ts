@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Scorm12Engine } from '../../src/core/runtime/scorm12/Scorm12Engine';
-import { Scorm2004Engine } from '../../src/core/runtime/scorm2004/Scorm2004Engine';
-import { SequencingEngine } from '../../src/core/sequencing/SequencingEngine';
+import { Scorm12Engine } from '../../src/core/runtime/scorm12/Scorm12Engine.ts';
+import { Scorm2004Engine } from '../../src/core/runtime/scorm2004/Scorm2004Engine.ts';
+import { SequencingEngine } from '../../src/core/sequencing/SequencingEngine.ts';
 
 test('SCORM 1.2 enforces lifecycle, permissions, mastery_score, time accumulation, and failure simulation', () => {
   const api = new Scorm12Engine({

@@ -18,7 +18,7 @@ export function validateXmlSafety(
 ): XmlSecurityCheckResult {
   const errors: string[] = [];
 
-  if (Buffer.byteLength(xmlContent, 'utf8') > maxBytes) {
+  if (new TextEncoder().encode(xmlContent).byteLength > maxBytes) {
     errors.push(`XML size exceeds safe maximum of ${maxBytes} bytes.`);
   }
 

@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseImsManifest, serializeUpdatedManifest } from '../../src/core/manifest/manifestParser';
-import { runScormValidation } from '../../src/core/validator/scormValidator';
-import { analyzeConversionCompatibility, convertManifestToTarget } from '../../src/core/converter/scormConverter';
+import { parseImsManifest, serializeUpdatedManifest, resolveWorkspaceLaunches } from '../../src/core/manifest/manifestParser.ts';
+import { runScormValidation } from '../../src/core/validator/scormValidator.ts';
+import { analyzeConversionCompatibility, convertManifestToTarget } from '../../src/core/converter/scormConverter.ts';
 import {
   applyDynamicTextPatchToContent,
   applyTextEditsToHtml,
   applyVisualPatchToHtml,
   extractTextSegmentsFromHtml,
-} from '../../src/core/editor/contentExtractor';
-import { extractQuizItemsFromFile, saveQuizItemsToContent } from '../../src/core/quiz/quizEngine';
+} from '../../src/core/editor/contentExtractor.ts';
+import { extractQuizItemsFromFile, saveQuizItemsToContent } from '../../src/core/quiz/quizEngine.ts';
 import {
   appendSlideInsertion,
   buildStudioOverridesRuntimeJs,
@@ -22,7 +22,7 @@ import {
   sanitizeButtonAction,
   sanitizeButtonUrl,
   upsertSlideTransform,
-} from '../../src/core/editor/slideOverrides';
+} from '../../src/core/editor/slideOverrides.ts';
 
 const SAMPLE_12_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <manifest identifier="COURSE_12" version="1.0"
@@ -370,3 +370,14 @@ test('interactive buttonAction sanitizes unsafe URLs and persists across static 
   assert.ok(runtimeJs.includes('openStudioPopup'));
   assert.ok(runtimeJs.includes('Xác nhận'));
 });
+
+ test('workspace launch resolves nested manifest and rejects missing HTML', () => {
+ const m = parseImsManifest(SAMPLE_12_XML);
+ const item = m.organizations[0].items[0];
+ const r = m.resources.find(r => r.identifier === item.identifierref)!;
+ r.href = 'index.html';
+ resolveWorkspaceLaunches(m, 'course/imsmanifest.xml', ['course/index.html']);
+ assert.equal(item.launchUrl, 'course/index.html');
+ resolveWorkspaceLaunches(m, 'course/imsmanifest.xml', []);
+ assert.equal(item.launchUrl, undefined);
+ });

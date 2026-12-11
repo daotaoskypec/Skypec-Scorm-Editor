@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { normalizeExportManifest } from './normalizeManifest';
+import { normalizeExportManifest } from './normalizeManifest.ts';
 
 /**
  * Exports the active workspace content directory as a clean SCORM ZIP archive

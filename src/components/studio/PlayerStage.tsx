@@ -27,12 +27,12 @@ import {
   Type,
   Underline,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore';
-import { t } from '../../shared/locales';
-import { Scorm12Engine } from '../../core/runtime/scorm12/Scorm12Engine';
-import { Scorm2004Engine } from '../../core/runtime/scorm2004/Scorm2004Engine';
-import { SequencingEngine } from '../../core/sequencing/SequencingEngine';
-import { flattenScos } from '../../core/manifest/manifestParser';
+import { useStudioStore } from '../../store/useStudioStore.ts';
+import { t } from '../../shared/locales.ts';
+import { Scorm12Engine } from '../../core/runtime/scorm12/Scorm12Engine.ts';
+import { Scorm2004Engine } from '../../core/runtime/scorm2004/Scorm2004Engine.ts';
+import { SequencingEngine } from '../../core/sequencing/SequencingEngine.ts';
+import { flattenScos } from '../../core/manifest/manifestParser.ts';
 
 export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> = ({
   visualMode = false,
@@ -85,7 +85,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
 
   const manifest = activeProject?.manifest ?? null;
   const scos = useMemo(() => (manifest ? flattenScos(manifest.organizations) : []), [manifest]);
-  const currentSco = scos.find((s) => s.identifier === activeScoId) ?? scos[0] ?? null;
+  const currentSco = scos.find((s) => s.identifier === activeScoId && s.launchUrl) ?? scos.find(s => s.launchUrl) ?? null;
 
   const seqEngine = useMemo(() => {
     if (!manifest) return null;
@@ -339,7 +339,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
   const proj = activeProject.project;
 
   const launchHref = currentSco?.launchUrl
-    ? `/scorm-sandbox/${proj.id}/${currentSco.launchUrl.split('?')[0]}?${
+    ? `/scorm-sandbox/${proj.id}/${currentSco.launchUrl.split('/').map(encodeURIComponent).join('/')}?${
         visualMode ? 'visualMode=1' : 'play=1'
       }&k=${playerKey}`
     : null;
@@ -1095,7 +1095,14 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
           />
         ) : (
           <div className="text-sm text-[var(--skypec-ink-muted)]">
-            Không tìm thấy Launch URL hợp lệ trong imsmanifest.xml. Vui lòng kiểm tra Manifest Editor.
+            Không tìm thấy Launch URL hợp lệ. Kiểm tra Manifest và mục Vấn đề.
+            <button className="ml-2 underline" onClick={async () => {
+              try {
+                const response = await fetch(`/api/projects/${proj.id}/reindex`, {method: 'POST'});
+                if (!response.ok) throw new Error(await response.text());
+                await useStudioStore.getState().openProject(proj.id);
+              } catch (e) { window.alert(String(e)); }
+            }}>Phân tích lại bài giảng</button>
           </div>
         )}
       </div>

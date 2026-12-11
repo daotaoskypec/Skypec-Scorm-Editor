@@ -9,9 +9,9 @@ import {
   Save,
   Upload,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore';
-import { QuizItem } from '../../shared/types';
-import { flattenScos } from '../../core/manifest/manifestParser';
+import { useStudioStore } from '../../store/useStudioStore.ts';
+import { QuizItem } from '../../shared/types.ts';
+import { flattenScos } from '../../core/manifest/manifestParser.ts';
 
 export const TextContentPanel: React.FC = () => {
   const { activeProject, setActiveProjectPayload, reloadPlayer, setNotice } = useStudioStore();

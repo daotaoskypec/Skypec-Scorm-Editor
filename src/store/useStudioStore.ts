@@ -15,7 +15,7 @@ import {
   ValidationReport,
   VendorDetectionResult,
   VisualElementSelection,
-} from '../shared/types';
+} from '../shared/types.ts';
 
 export type CenterTab =
   | 'player'

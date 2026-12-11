@@ -1,6 +1,6 @@
 import { XMLValidator } from 'fast-xml-parser';
-import { validateXmlSafety } from '../security/xmlSecurity';
-import { parseImsManifest } from '../manifest/manifestParser';
+import { validateXmlSafety } from '../security/xmlSecurity.ts';
+import { parseImsManifest } from '../manifest/manifestParser.ts';
 
 // Only repair the known bare boolean attribute, not arbitrary invalid XML.
 export function normalizeExportManifest(raw: string, files: Set<string>): string {
