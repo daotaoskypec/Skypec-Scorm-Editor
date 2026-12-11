@@ -1,0 +1,6 @@
+{
+  "name": "SCORM STUDIO PRO",
+  "description": "Phần mềm mở, phân tích, chỉnh sửa, chạy thử, kiểm tra và xuất gói SCORM 1.2 & 2004 chuẩn hóa theo nhận diện SKYPEC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
