@@ -45,9 +45,11 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     setActiveScoId,
     attemptId,
     playerKey,
+    visualKey,
     playerPlaying,
     setPlayerPlaying,
     reloadPlayer,
+    bumpPlayerKey,
     viewportSize,
     setViewportSize,
     setRuntimeValues,
@@ -82,6 +84,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
   const [apiReady, setApiReady] = useState(false);
   const [insertingSlideItem, setInsertingSlideItem] = useState(false);
   const [savingVisual, setSavingVisual] = useState(false);
+  const quickDomBusyRef = useRef(false);
 
   const manifest = activeProject?.manifest ?? null;
   const scos = useMemo(() => (manifest ? flattenScos(manifest.organizations) : []), [manifest]);
@@ -93,6 +96,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
   }, [manifest]);
 
   const is2004 = activeProject?.project.scormVersion.startsWith('2004') ?? false;
+  const iframeKey = visualMode ? visualKey : playerKey;
 
   // Mount live window.API & window.API_1484_11 synchronously on parent window
   useEffect(() => {
@@ -244,7 +248,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     return () => {
       active = false;
     };
-  }, [activeProject?.project.id, currentSco?.identifier, attemptId, playerKey, playerPlaying]);
+  }, [activeProject?.project.id, currentSco?.identifier, attemptId, iframeKey, playerPlaying]);
 
   useEffect(() => {
     engine12Ref.current?.setSimulationFlags({ simulateCommitFailure, simulateNetworkError });
@@ -341,7 +345,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
   const launchHref = currentSco?.launchUrl
     ? `/scorm-sandbox/${proj.id}/${currentSco.launchUrl.split('/').map(encodeURIComponent).join('/')}?${
         visualMode ? 'visualMode=1' : 'play=1'
-      }&k=${playerKey}`
+      }&k=${iframeKey}`
     : null;
 
   const frameWidthClass =
@@ -479,6 +483,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
         throw new Error(data.reason || data.error || 'Không chèn được phần tử lên slide.');
       }
       setActiveProjectPayload(data.payload);
+      bumpPlayerKey();
       iframeRef.current?.contentWindow?.postMessage(
         {
           type: 'SCORM_VISUAL_INSERT_PREVIEW',
@@ -533,6 +538,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
         throw new Error(data.error || 'Không tải lên được tệp lên slide.');
       }
       setActiveProjectPayload(data.payload);
+      bumpPlayerKey();
       iframeRef.current?.contentWindow?.postMessage(
         {
           type: 'SCORM_VISUAL_INSERT_PREVIEW',
@@ -553,35 +559,53 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
   };
 
   const runQuickDomAction = async (action: 'moveUp' | 'moveDown' | 'delete') => {
-    if (!visualSelection || !visualFilePath) return;
-    const res = await fetch(`/api/projects/${proj.id}/visual-patch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        filePath: visualFilePath,
-        slideKey: currentSlideContext?.slideKey,
-        patch: {
-          selector: visualSelection.selector,
-          action,
-        },
-      }),
-    });
-    const data = await res.json();
-    if (res.ok && data.applied) {
-      setActiveProjectPayload(data.payload);
-      iframeRef.current?.contentWindow?.postMessage({ type: 'SCORM_VISUAL_DOM_ACTION', action }, '*');
-      if (action === 'delete') setVisualSelection(null);
-      setNotice({
-        type: 'success',
-        text:
-          action === 'delete'
-            ? 'Đã xóa phần tử khỏi slide hiện tại.'
-            : action === 'moveUp'
-            ? 'Đã đưa phần tử lên trước.'
-            : 'Đã đưa phần tử xuống sau.',
+    if (!visualSelection || !visualFilePath || quickDomBusyRef.current) return;
+    quickDomBusyRef.current = true;
+    try {
+      if (action !== 'delete' && isVisualDraftDirty(visualDraft)) {
+        await commitVisualDraft({ silent: true });
+      }
+      const newSelector =
+        action === 'moveUp'
+          ? visualSelection.movedUpSelector
+          : action === 'moveDown'
+          ? visualSelection.movedDownSelector
+          : undefined;
+      const res = await fetch(`/api/projects/${proj.id}/visual-patch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filePath: visualFilePath,
+          slideKey: currentSlideContext?.slideKey,
+          patch: {
+            selector: visualSelection.selector,
+            action,
+            ...(newSelector ? { newSelector } : {}),
+          },
+        }),
       });
-    } else {
-      setNotice({ type: 'error', text: data.reason || 'Không thể thực hiện thao tác trên phần tử này.' });
+      const data = await res.json();
+      if (res.ok && data.applied) {
+        setActiveProjectPayload(data.payload);
+        bumpPlayerKey();
+        iframeRef.current?.contentWindow?.postMessage({ type: 'SCORM_VISUAL_DOM_ACTION', action }, '*');
+        if (action === 'delete') setVisualSelection(null);
+        setNotice({
+          type: 'success',
+          text:
+            action === 'delete'
+              ? 'Đã xóa phần tử khỏi slide hiện tại.'
+              : action === 'moveUp'
+              ? 'Đã đưa phần tử lên trước.'
+              : 'Đã đưa phần tử xuống sau.',
+        });
+      } else {
+        setNotice({ type: 'error', text: data.reason || 'Không thể thực hiện thao tác trên phần tử này.' });
+      }
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      quickDomBusyRef.current = false;
     }
   };
 
@@ -1007,18 +1031,20 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                title="Đưa lên trước"
+                disabled={visualSelection.canMoveUp === false}
+                title={visualSelection.canMoveUp === false ? 'Đã ở vị trí đầu khối chứa' : 'Đưa lên trước'}
                 onClick={() => runQuickDomAction('moveUp')}
-                className="inline-flex items-center gap-0.5 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+                className="inline-flex items-center gap-0.5 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <ArrowUp className="w-4 h-4" />
                 <span>Lên</span>
               </button>
               <button
                 type="button"
-                title="Đưa xuống sau"
+                disabled={visualSelection.canMoveDown === false}
+                title={visualSelection.canMoveDown === false ? 'Đã ở vị trí cuối khối chứa' : 'Đưa xuống sau'}
                 onClick={() => runQuickDomAction('moveDown')}
-                className="inline-flex items-center gap-0.5 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+                className="inline-flex items-center gap-0.5 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <ArrowDown className="w-4 h-4" />
                 <span>Xuống</span>
@@ -1064,7 +1090,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
           <iframe
             ref={iframeRef}
             data-visual-sandbox={visualMode ? '1' : '0'}
-            key={`${playerKey}-${visualMode ? 'v' : 'p'}-${currentSco?.identifier}`}
+            key={`${iframeKey}-${visualMode ? 'v' : 'p'}-${currentSco?.identifier}`}
             title={`SCORM Sandbox - ${currentSco?.title}`}
             src={launchHref}
             onLoad={() => {

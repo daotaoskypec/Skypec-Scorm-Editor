@@ -212,6 +212,7 @@ export const MediaManagerPanel: React.FC = () => {
     currentSlideContext,
     setCenterTab,
     setActiveProjectPayload,
+    bumpPlayerKey,
     syncAfterFileDelete,
     setNotice,
   } = useStudioStore();
@@ -270,6 +271,7 @@ export const MediaManagerPanel: React.FC = () => {
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi thay thế media');
       setActiveProjectPayload(data.payload);
+      bumpPlayerKey();
       const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
       frame?.contentWindow?.postMessage({ type: 'SCORM_VISUAL_MEDIA_REFRESH', rawSrc: targetRelPath }, '*');
       setNotice({ type: 'success', text: `Đã thay thế tài nguyên ${targetRelPath}.` });
@@ -296,6 +298,7 @@ export const MediaManagerPanel: React.FC = () => {
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi tải media lên slide');
       setActiveProjectPayload(data.payload);
+      bumpPlayerKey();
       const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
       frame?.contentWindow?.postMessage({ type: 'SCORM_VISUAL_INSERT_PREVIEW', sourceType: data.sourceType, item: data.item }, '*');
       setNotice({ type: 'success', text: `Đã tải ${file.name} lên slide hiện tại.` });
@@ -316,6 +319,7 @@ export const MediaManagerPanel: React.FC = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Lỗi tải tệp lên gói');
       setActiveProjectPayload(data.payload);
+      bumpPlayerKey();
       setNotice({ type: 'success', text: `Đã tải "${data.relPath}" vào gói và đăng ký manifest.` });
     } catch (e) {
       setNotice({ type: 'error', text: (e as Error).message });
@@ -811,6 +815,7 @@ export const QuizEditorPanel: React.FC = () => {
     setQuizDraftItems,
     saveQuizFiles,
     setActiveProjectPayload,
+    reloadPlayer,
     setNotice,
   } = useStudioStore();
   const [saving, setSaving] = useState(false);
@@ -840,7 +845,8 @@ export const QuizEditorPanel: React.FC = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Không thể tạo ngân hàng câu hỏi');
       setActiveProjectPayload(data);
-      setNotice({ type: 'success', text: 'Đã tạo tệp data/quiz-questions.json và đăng ký vào manifest.' });
+      reloadPlayer();
+      setNotice({ type: 'success', text: 'Đã tạo ngân hàng câu hỏi mẫu và đăng ký vào manifest.' });
     } catch (e) {
       setNotice({ type: 'error', text: (e as Error).message });
     } finally {

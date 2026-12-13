@@ -67,6 +67,8 @@ export interface VisualDraft {
   textDecoration: string;
   left: string;
   top: string;
+  right: string;
+  bottom: string;
   width: string;
   height: string;
   position: string;
@@ -74,6 +76,7 @@ export interface VisualDraft {
   borderRadius: string;
   padding: string;
   display: string;
+  boxSizing: string;
   buttonAction: ButtonActionConfig;
   colorModified: boolean;
   bgModified: boolean;
@@ -132,6 +135,7 @@ export interface OpenCodeTab {
   savedContent: string;
   undoStack: string[];
   redoStack: string[];
+  stale?: boolean;
 }
 
 export interface QuizDraftState {
@@ -175,6 +179,7 @@ interface StudioState {
   activeScoId: string | null;
   attemptId: string;
   playerKey: number;
+  visualKey: number;
   playerPlaying: boolean;
   viewportSize: 'desktop' | 'tablet' | 'mobile';
   runtimeValues: Record<string, string>;
@@ -208,8 +213,10 @@ interface StudioState {
   openProject: (projectId: string) => Promise<void>;
   closeProject: () => void;
   setActiveProjectPayload: (payload: ActiveProjectData) => void;
+  resetWorkspaceAfterMutation: (payload: ActiveProjectData, opts?: { clearTabs?: boolean }) => void;
 
   openFileInCodeEditor: (projectId: string, relPath: string) => Promise<void>;
+  selectCodeTab: (relPath: string) => Promise<void>;
   updateCodeContent: (relPath: string, nextContent: string) => void;
   undoCodeEdit: (relPath: string) => void;
   redoCodeEdit: (relPath: string) => void;
@@ -243,6 +250,7 @@ interface StudioState {
   setActiveScoId: (scoId: string | null) => void;
   setPlayerPlaying: (playing: boolean) => void;
   reloadPlayer: () => void;
+  bumpPlayerKey: () => void;
   setViewportSize: (size: 'desktop' | 'tablet' | 'mobile') => void;
   setRuntimeValues: (vals: Record<string, string>) => void;
   appendRuntimeLog: (log: RuntimeLogEntry) => void;
@@ -289,6 +297,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   activeScoId: null,
   attemptId: 'attempt-1',
   playerKey: 1,
+  visualKey: 1,
   playerPlaying: true,
   viewportSize: 'desktop',
   runtimeValues: {},
@@ -318,6 +327,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setLeftTab: (leftTab) => set({ leftTab }),
   setCenterTab: (nextTab) => {
     const s = get();
+    if (nextTab === 'code' && s.activeCodePath) {
+      const activeTab = s.openTabs.find((t) => t.relPath === s.activeCodePath);
+      if (activeTab?.stale && activeTab.content === activeTab.savedContent) {
+        void get().selectCodeTab(s.activeCodePath);
+      }
+    }
     if (
       s.centerTab === 'visual' &&
       nextTab !== 'visual' &&
@@ -391,7 +406,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         // Ignore
       }
 
-      set({
+      set((s) => ({
         activeProject: data,
         loadingProject: false,
         activeScoId: defaultSco,
@@ -403,11 +418,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         manifestDraft: null,
         runtimeValues,
         runtimeLogs,
+        playerKey: s.playerKey + 1,
+        visualKey: s.visualKey + 1,
         visualSelection: null,
+        visualFilePath: null,
         visualDraft: null,
         visualOriginalText: '',
         currentSlideContext: null,
-      });
+      }));
     } catch (e) {
       set({ loadingProject: false, notice: { type: 'error', text: (e as Error).message } });
     }
@@ -429,12 +447,50 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     get().fetchProjects();
   },
 
-  setActiveProjectPayload: (payload) => set({ activeProject: payload }),
+  setActiveProjectPayload: (payload) =>
+    set((s) => ({
+      activeProject: payload,
+      openTabs: s.openTabs.map((t) =>
+        t.content === t.savedContent ? { ...t, stale: true } : t
+      ),
+    })),
+
+  resetWorkspaceAfterMutation: (payload, opts) =>
+    set((s) => {
+      const fileSet = new Set(payload.files.filter((f) => !f.isDirectory).map((f) => f.relPath));
+      const nextTabs = opts?.clearTabs
+        ? []
+        : s.openTabs
+            .filter((t) => fileSet.has(t.relPath))
+            .map((t) => (t.content === t.savedContent ? { ...t, stale: true } : t));
+      const nextActiveCodePath = opts?.clearTabs
+        ? null
+        : s.activeCodePath && nextTabs.some((t) => t.relPath === s.activeCodePath)
+        ? s.activeCodePath
+        : nextTabs[0]?.relPath ?? null;
+      return {
+        activeProject: payload,
+        openTabs: nextTabs,
+        activeCodePath: nextActiveCodePath,
+        textDrafts: {},
+        quizDraft: null,
+        manifestDraft: null,
+        visualSelection: null,
+        visualDraft: null,
+        visualOriginalText: '',
+        ...(opts?.clearTabs ? { visualFilePath: null, currentSlideContext: null } : {}),
+        playerKey: s.playerKey + 1,
+        visualKey: s.visualKey + 1,
+      };
+    }),
 
   openFileInCodeEditor: async (projectId, relPath) => {
     const existing = get().openTabs.find((t) => t.relPath === relPath);
     if (existing) {
       set({ activeCodePath: relPath, centerTab: 'code' });
+      if (existing.stale && existing.content === existing.savedContent) {
+        await get().selectCodeTab(relPath);
+      }
       return;
     }
     try {
@@ -447,6 +503,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         savedContent: data.content,
         undoStack: [],
         redoStack: [],
+        stale: false,
       };
       set((s) => ({
         openTabs: [...s.openTabs, newTab],
@@ -455,6 +512,37 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       }));
     } catch (e) {
       set({ notice: { type: 'error', text: (e as Error).message } });
+    }
+  },
+
+  selectCodeTab: async (relPath) => {
+    set({ activeCodePath: relPath });
+    const s = get();
+    const tab = s.openTabs.find((t) => t.relPath === relPath);
+    const ap = s.activeProject;
+    if (!tab || !ap || !tab.stale || tab.content !== tab.savedContent) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/projects/${ap.project.id}/file?path=${encodeURIComponent(relPath)}`);
+      const data = await res.json();
+      if (!res.ok) return;
+      set((curr) => ({
+        openTabs: curr.openTabs.map((t) =>
+          t.relPath === relPath && t.content === t.savedContent
+            ? {
+                ...t,
+                content: data.content,
+                savedContent: data.content,
+                undoStack: [],
+                redoStack: [],
+                stale: false,
+              }
+            : t
+        ),
+      }));
+    } catch {
+      // Ignore refresh failure
     }
   },
 
@@ -513,8 +601,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       if (!res.ok) throw new Error(data.error || 'Lỗi lưu tệp');
       set((s) => ({
         activeProject: data,
-        openTabs: s.openTabs.map((t) => (t.relPath === relPath ? { ...t, savedContent: tab.content } : t)),
+        openTabs: s.openTabs.map((t) =>
+          t.relPath === relPath
+            ? { ...t, savedContent: tab.content, stale: false }
+            : t.content === t.savedContent
+            ? { ...t, stale: true }
+            : t
+        ),
         playerKey: s.playerKey + 1,
+        visualKey: s.visualKey + 1,
         ...(!opts?.silent ? { notice: { type: 'success' as const, text: `Đã lưu tệp ${relPath}` } } : {}),
       }));
       return true;
@@ -542,13 +637,23 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ? remainingTabs[remainingTabs.length - 1]?.relPath ?? null
           : s.activeCodePath;
       const clearVisual = Boolean(s.visualFilePath && matches(s.visualFilePath));
+      const nextQuizDraft =
+        s.quizDraft
+          ? {
+              ...s.quizDraft,
+              items: s.quizDraft.items.filter((q) => !matches(q.filePath)),
+              dirtyFiles: s.quizDraft.dirtyFiles.filter((f) => !matches(f)),
+            }
+          : null;
       return {
         openTabs: remainingTabs,
         activeCodePath: nextActive,
+        quizDraft: nextQuizDraft && (nextQuizDraft.items.length > 0 || nextQuizDraft.dirtyFiles.length > 0) ? nextQuizDraft : null,
         ...(clearVisual
           ? { visualFilePath: null, visualSelection: null, visualDraft: null, visualOriginalText: '' }
           : {}),
         playerKey: s.playerKey + 1,
+        visualKey: s.visualKey + 1,
       };
     }),
 
@@ -566,6 +671,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         activeCodePath: s.activeCodePath ? remap(s.activeCodePath) : null,
         visualFilePath: s.visualFilePath ? remap(s.visualFilePath) : null,
         playerKey: s.playerKey + 1,
+        visualKey: s.visualKey + 1,
       };
     }),
 
@@ -612,7 +718,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set((curr) => ({
         activeProject: data.payload,
         textDrafts: {},
+        openTabs: curr.openTabs.map((t) =>
+          t.content === t.savedContent ? { ...t, stale: true } : t
+        ),
         playerKey: curr.playerKey + 1,
+        visualKey: curr.visualKey + 1,
         ...(!opts?.silent
           ? {
               notice: {
@@ -697,7 +807,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             remainingDirty.length > 0 && prevDraft
               ? { ...prevDraft, dirtyFiles: remainingDirty }
               : null,
+          openTabs: curr.openTabs.map((t) =>
+            t.content === t.savedContent ? { ...t, stale: true } : t
+          ),
           playerKey: curr.playerKey + 1,
+          visualKey: curr.visualKey + 1,
           ...(!opts?.silent
             ? {
                 notice: {
@@ -765,7 +879,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set((curr) => ({
         activeProject: data,
         manifestDraft: null,
+        openTabs: curr.openTabs.map((t) =>
+          t.content === t.savedContent ? { ...t, stale: true } : t
+        ),
         playerKey: curr.playerKey + 1,
+        visualKey: curr.visualKey + 1,
         ...(!opts?.silent
           ? { notice: { type: 'success' as const, text: 'Đã cập nhật imsmanifest.xml và đồng bộ cây SCO.' } }
           : {}),
@@ -778,9 +896,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
-  setActiveScoId: (activeScoId) => set((s) => ({ activeScoId, playerKey: s.playerKey + 1 })),
+  setActiveScoId: (activeScoId) =>
+    set((s) => ({ activeScoId, playerKey: s.playerKey + 1, visualKey: s.visualKey + 1 })),
   setPlayerPlaying: (playerPlaying) => set({ playerPlaying }),
-  reloadPlayer: () => set((s) => ({ playerKey: s.playerKey + 1, playerPlaying: true })),
+  reloadPlayer: () =>
+    set((s) => ({ playerKey: s.playerKey + 1, visualKey: s.visualKey + 1, playerPlaying: true })),
+  bumpPlayerKey: () => set((s) => ({ playerKey: s.playerKey + 1 })),
   setViewportSize: (viewportSize) => set({ viewportSize }),
   setRuntimeValues: (runtimeValues) => set({ runtimeValues }),
   appendRuntimeLog: (log) =>
@@ -809,6 +930,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       attemptId: nextAttempt,
       runtimeValues: {},
       playerKey: s.playerKey + 1,
+      visualKey: s.visualKey + 1,
       notice: { type: 'info', text: 'Đã khởi tạo lần học mới (New Attempt)' },
     }));
   },
@@ -877,6 +999,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           textDecoration: isUnderline ? 'underline' : 'none',
           left: visualSelection.styles.left && visualSelection.styles.left !== 'auto' ? visualSelection.styles.left : '0px',
           top: visualSelection.styles.top && visualSelection.styles.top !== 'auto' ? visualSelection.styles.top : '0px',
+          right: visualSelection.styles.right || 'auto',
+          bottom: visualSelection.styles.bottom || 'auto',
           width: visualSelection.styles.width && visualSelection.styles.width !== 'auto' ? visualSelection.styles.width : '',
           height: visualSelection.styles.height && visualSelection.styles.height !== 'auto' ? visualSelection.styles.height : '',
           position: visualSelection.styles.position || 'static',
@@ -884,6 +1008,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           borderRadius: visualSelection.styles.borderRadius || '0px',
           padding: visualSelection.styles.padding || '0px',
           display: visualSelection.styles.display || '',
+          boxSizing: visualSelection.styles.boxSizing || '',
           buttonAction: visualSelection.buttonAction ?? { type: 'none' },
           colorModified: false,
           bgModified: false,
@@ -904,13 +1029,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const styleKeys = new Set([
         'color', 'backgroundColor', 'fontSize', 'fontFamily', 'opacity', 'letterSpacing',
         'lineHeight', 'borderColor', 'borderWidth', 'borderStyle', 'boxShadow', 'textAlign',
-        'fontWeight', 'fontStyle', 'textDecoration', 'position', 'left', 'top', 'width',
-        'height', 'zIndex', 'borderRadius', 'padding', 'display',
+        'fontWeight', 'fontStyle', 'textDecoration', 'position', 'left', 'top', 'right', 'bottom',
+        'width', 'height', 'zIndex', 'borderRadius', 'padding', 'display', 'boxSizing',
+      ]);
+      const lengthKeys = new Set([
+        'left', 'top', 'right', 'bottom', 'width', 'height',
+        'borderRadius', 'padding', 'fontSize', 'borderWidth',
       ]);
       const nextChanged: Record<string, string> = { ...s.visualDraft.changedStyles };
       for (const [k, v] of Object.entries(patch)) {
         if (typeof v === 'string' && styleKeys.has(k)) {
-          nextChanged[k] = v;
+          const trimmed = v.trim();
+          nextChanged[k] =
+            lengthKeys.has(k) && /^-?\d+(?:\.\d+)?$/.test(trimmed) ? `${trimmed}px` : v;
         }
       }
       return {
@@ -1037,6 +1168,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
           return {
             ...(curr.activeProject?.project.id === snap.projectId ? { activeProject: data.payload } : {}),
+            openTabs: curr.openTabs.map((t) =>
+              t.content === t.savedContent ? { ...t, stale: true } : t
+            ),
+            playerKey: curr.playerKey + 1,
             ...(sameElement && curr.visualDraft
               ? {
                   visualOriginalText: snap.draft.textModified ? snap.draft.textContent : curr.visualOriginalText,

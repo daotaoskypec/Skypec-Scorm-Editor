@@ -637,4 +637,152 @@ test('clearSlideTransformFields removes stale text override while keeping styles
   assert.ok(runtimeJs.includes("fullPath.slice(-(suffix.length + 1)) === '/' + suffix"));
 });
 
+test('relaxed JS object literal parsing edits single-quoted, unquoted-key, trailing-comma course data safely', () => {
+  const relaxedJs = `// Generated data
+window.COURSE_DATA = {
+  course_id: 'SK01',
+  modules: [
+    {
+      id: 'M1',
+      title: 'Bài học chưa sửa',
+      body: 'Đoạn văn gốc', // inline comment
+    },
+  ],
+};`;
+  const segs = extractTextSegmentsFromDataFile('p1', 'data/course-data.js', relaxedJs, '.js');
+  assert.ok(segs.some((s) => s.currentText === 'Bài học chưa sửa'));
+  const patched = applyDynamicTextPatchToContent(relaxedJs, '.js', 'Bài học chưa sửa', 'Bài học đã cập nhật');
+  assert.equal(patched.applied, true);
+  assert.ok(patched.updatedContent.includes('Bài học đã cập nhật'));
+});
 
+test('deterministic HTML text selectors and tbody-less table selector fallback work accurately', () => {
+  const html = `<html><body><section><div><p>Đoạn A</p><p>Đoạn B</p></div></section><table id="tbl"><tr><td>Ô 1</td></tr></table></body></html>`;
+  const segs = extractTextSegmentsFromHtml('p1', 'index.html', html);
+  const segB = segs.find((s) => s.currentText === 'Đoạn B')!;
+  assert.ok(!segB.selector.includes(':eq('));
+  const edited = applyTextEditsToHtml(html, [
+    { selector: segB.selector, originalText: 'Đoạn B', newText: 'Đoạn B mới' },
+  ]);
+  assert.equal(edited.appliedCount, 1);
+  assert.ok(edited.updatedHtml.includes('Đoạn B mới'));
+  assert.ok(edited.updatedHtml.includes('Đoạn A'));
+
+  const visTable = applyVisualPatchToHtml(html, {
+    selector: '#tbl > tbody > tr > td',
+    textContent: 'Ô 1 đã sửa',
+  });
+  assert.equal(visTable.applied, true);
+  assert.ok(visTable.updatedHtml.includes('Ô 1 đã sửa'));
+});
+
+test('SCORM 2004 serializeUpdatedManifest preserves sequencing/completionThreshold and normalizeExportManifest resolves ../ xml:base hrefs', () => {
+  const xml2004 = `<?xml version="1.0" encoding="UTF-8"?>
+<manifest identifier="C_2004" version="1.3"
+  xmlns="http://www.imsglobal.org/xsd/imscp_v1p1"
+  xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_v1p3"
+  xmlns:imsss="http://www.imsglobal.org/xsd/imsss">
+  <metadata><schema>ADL SCORM</schema><schemaversion>2004 3rd Edition</schemaversion></metadata>
+  <organizations default="ORG_1">
+    <organization identifier="ORG_1" custom:flag="keep">
+      <title>Khóa 2004</title>
+      <item identifier="ITEM_1" identifierref="RES_1" isvisible="true">
+        <title>Module 1</title>
+        <adlcp:completionThreshold>0.8</adlcp:completionThreshold>
+        <imsss:sequencing><imsss:controlMode choice="true" flow="true"/><imsss:objectives><imsss:primaryObjective satisfiedByMeasure="true"><imsss:minNormalizedMeasure>0.85</imsss:minNormalizedMeasure></imsss:primaryObjective></imsss:objectives></imsss:sequencing>
+      </item>
+    </organization>
+  </organizations>
+  <resources>
+    <resource identifier="RES_1" type="webcontent" adlcp:scormType="sco" xml:base="sco/" href="index.html">
+      <file href="index.html"/>
+      <file href="../shared/common.js"/>
+    </resource>
+  </resources>
+</manifest>`;
+
+  const parsed = parseImsManifest(xml2004);
+  parsed.organizations[0].title = 'Khóa 2004 Đã Sửa';
+  const serialized = serializeUpdatedManifest(parsed);
+  assert.equal(XMLValidator.validate(serialized), true);
+  assert.ok(serialized.includes('Khóa 2004 Đã Sửa'));
+  assert.ok(serialized.includes('imsss:sequencing'));
+  assert.ok(serialized.includes('adlcp:completionThreshold'));
+  assert.ok(serialized.includes('custom:flag="keep"'));
+
+  const diskFiles = new Set(['sco/index.html', 'shared/common.js']);
+  const normalized = normalizeExportManifest(serialized, diskFiles);
+  assert.ok(normalized.includes('../shared/common.js'));
+  assert.ok(normalized.includes('href="index.html"'));
+});
+
+test('slideOverrides tracks duplications, observes style changes, and ensureManifestIncludesFiles expands self-closing resources', () => {
+  const store = parseSlideOverrides('');
+  duplicateSlideElement(store, 'slide:idx:1', 'h1.hero', 'dup-hero-1');
+  const js = buildStudioOverridesRuntimeJs(store);
+  assert.ok(js.includes('dup-hero-1'));
+  assert.ok(js.includes("'style'"));
+  assert.ok(js.includes('duplicateSelector'));
+
+  const selfClosingXml = `<?xml version="1.0" encoding="UTF-8"?>
+<manifest identifier="M1" version="1.0"
+  xmlns="http://www.imsproject.org/xsd/imscp_rootv1p1p2"
+  xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_rootv1p2">
+  <metadata><schema>ADL SCORM</schema><schemaversion>1.2</schemaversion></metadata>
+  <organizations default="ORG"><organization identifier="ORG"><title>T</title><item identifier="I1" identifierref="R1" isvisible="true"><title>S1</title></item></organization></organizations>
+  <resources>
+    <resource identifier="R1" type="webcontent" adlcp:scormtype="sco" href="index.html"/>
+  </resources>
+</manifest>`;
+  const updated = ensureManifestIncludesFiles(selfClosingXml, ['studio-overrides.js', 'assets/studio/pic.png']);
+  assert.equal(XMLValidator.validate(updated), true);
+  const reparsed = parseImsManifest(updated);
+  assert.ok(reparsed.resources[0].files.includes('studio-overrides.js'));
+  assert.ok(reparsed.resources[0].files.includes('assets/studio/pic.png'));
+});
+
+test('applyVisualPatchToHtml skips non-visual siblings on moveUp/moveDown, computes movedSelector, and returns applied:false at boundary', () => {
+  const html = `<html><body><section id="wrap"><script>console.log(1)</script><p>Đoạn 1</p><style>.a{}</style><p>Đoạn 2</p></section></body></html>`;
+
+  const atTop = applyVisualPatchToHtml(html, {
+    selector: '#wrap > p:nth-of-type(1)',
+    action: 'moveUp',
+  });
+  assert.equal(atTop.applied, false);
+
+  const movedUp = applyVisualPatchToHtml(html, {
+    selector: '#wrap > p:nth-of-type(2)',
+    action: 'moveUp',
+  });
+  assert.equal(movedUp.applied, true);
+  assert.equal(movedUp.movedSelector, '#wrap > p:nth-of-type(1)');
+  assert.ok(movedUp.updatedHtml.indexOf('Đoạn 2') < movedUp.updatedHtml.indexOf('Đoạn 1'));
+
+  const atBottom = applyVisualPatchToHtml(movedUp.updatedHtml, {
+    selector: '#wrap > p:nth-of-type(2)',
+    action: 'moveDown',
+  });
+  assert.equal(atBottom.applied, false);
+});
+
+test('recordSlideMoveOrder swaps positional transform keys and buildStudioOverridesRuntimeJs emits idempotent move markers', () => {
+  const store = parseSlideOverrides('');
+  upsertSlideTransform(store, 'slide:idx:3', '#list > p:nth-of-type(1)', {
+    styles: { left: '10px', position: 'relative' },
+  });
+  upsertSlideTransform(store, 'slide:idx:3', '#list > p:nth-of-type(2)', {
+    styles: { left: '40px', top: '12px', position: 'relative' },
+  });
+
+  recordSlideMoveOrder(store, 'slide:idx:3', '#list > p:nth-of-type(2)', 'up', '#list > p:nth-of-type(1)');
+
+  const transforms = store.slides['slide:idx:3'].transforms;
+  assert.equal(transforms['#list > p:nth-of-type(1)'].styles?.left, '40px');
+  assert.equal(transforms['#list > p:nth-of-type(1)'].styles?.top, '12px');
+  assert.equal(transforms['#list > p:nth-of-type(2)'].styles?.left, '10px');
+
+  const js = buildStudioOverridesRuntimeJs(store);
+  assert.ok(js.includes('data-studio-mv-'));
+  assert.ok(js.includes('findMovableSibling'));
+  assert.ok(js.includes('hashSlideKey'));
+});

@@ -38,7 +38,7 @@ export const MonacoCodeEditor: React.FC = () => {
     openTabs,
     activeCodePath,
     darkMode,
-    updateCodeContent,
+    selectCodeTab,
     saveCodeFile,
     closeCodeTab,
     setNotice,
@@ -46,6 +46,7 @@ export const MonacoCodeEditor: React.FC = () => {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const isProgrammaticSetRef = useRef(false);
   const [confirmFormatMinified, setConfirmFormatMinified] = useState(false);
 
   const activeTab = openTabs.find((t) => t.relPath === activeCodePath);
@@ -69,6 +70,7 @@ export const MonacoCodeEditor: React.FC = () => {
     editorRef.current = ed;
 
     const disposable = ed.onDidChangeModelContent(() => {
+      if (isProgrammaticSetRef.current) return;
       const currentPath = useStudioStore.getState().activeCodePath;
       if (currentPath) {
         useStudioStore.getState().updateCodeContent(currentPath, ed.getValue());
@@ -95,7 +97,12 @@ export const MonacoCodeEditor: React.FC = () => {
     if (model) {
       monaco.editor.setModelLanguage(model, detectLanguageFromPath(activeTab.relPath));
       if (ed.getValue() !== activeTab.content) {
-        ed.setValue(activeTab.content);
+        isProgrammaticSetRef.current = true;
+        try {
+          ed.setValue(activeTab.content);
+        } finally {
+          isProgrammaticSetRef.current = false;
+        }
       }
     }
   }, [activeTab?.relPath, activeTab?.content]);
@@ -139,7 +146,7 @@ export const MonacoCodeEditor: React.FC = () => {
                 >
                   <button
                     type="button"
-                    onClick={() => useStudioStore.setState({ activeCodePath: tab.relPath })}
+                    onClick={() => void selectCodeTab(tab.relPath)}
                     className="cursor-pointer whitespace-nowrap"
                   >
                     {tab.relPath.split('/').pop()}

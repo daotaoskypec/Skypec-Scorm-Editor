@@ -10,6 +10,84 @@ export function extractPlaceholders(text: string): string[] {
   return matches ? Array.from(new Set(matches)) : [];
 }
 
+const LEAF_TEXT_TAGS = 'h1, h2, h3, h4, h5, h6, p, li, button, label, a, span, td, th, figcaption';
+type CheerioAnyNode = ReturnType<cheerio.CheerioAPI>[number];
+type CheerioTagNode = Extract<CheerioAnyNode, { tagName: string }>;
+
+function isTagNode(node: unknown): node is CheerioTagNode {
+  return Boolean(node && typeof node === 'object' && 'type' in node && (node as { type?: string }).type === 'tag' && 'tagName' in node);
+}
+
+function buildDeterministicSelector($: cheerio.CheerioAPI, el: CheerioTagNode): string {
+  const $el = $(el);
+  const insertId = $el.attr('data-studio-insert-id');
+  if (insertId) return `[data-studio-insert-id="${insertId}"]`;
+  const dataId = $el.attr('data-edit-id');
+  if (dataId && $(`[data-edit-id="${dataId}"]`).length === 1) {
+    return `[data-edit-id="${dataId}"]`;
+  }
+  const idAttr = $el.attr('id');
+  if (idAttr && /^[A-Za-z][A-Za-z0-9_-]*$/.test(idAttr) && $(`#${idAttr}`).length === 1) {
+    return `#${idAttr}`;
+  }
+
+  const parts: string[] = [];
+  let cur: CheerioTagNode | null = el;
+  while (cur) {
+    const tag = cur.tagName.toLowerCase();
+    const $cur = $(cur);
+    const curId = $cur.attr('id');
+    if (curId && /^[A-Za-z][A-Za-z0-9_-]*$/.test(curId) && $(`#${curId}`).length === 1 && cur !== el) {
+      parts.unshift(`#${curId}`);
+      break;
+    }
+    if (tag === 'html') break;
+    if (tag === 'body') {
+      parts.unshift('body');
+      break;
+    }
+    const parent: unknown = cur.parent;
+    if (isTagNode(parent)) {
+      const sameTagSiblings = $(parent).children(tag);
+      if (sameTagSiblings.length > 1) {
+        const index = sameTagSiblings.index(cur) + 1;
+        parts.unshift(`${tag}:nth-of-type(${index})`);
+      } else {
+        parts.unshift(tag);
+      }
+      cur = parent;
+    } else {
+      parts.unshift(tag);
+      break;
+    }
+  }
+  return parts.join(' > ');
+}
+
+function findCheerioTarget($: cheerio.CheerioAPI, selector: string): ReturnType<cheerio.CheerioAPI> {
+  if (!selector) return $([]);
+  try {
+    const direct = $(selector).first();
+    if (direct.length > 0) return direct;
+  } catch {
+    // Try fallbacks below
+  }
+  if (selector.includes('tbody')) {
+    const withoutTbody = selector
+      .replace(/\s*>\s*tbody(?::nth-(?:of-type|child)\(\d+\))?/gi, '')
+      .replace(/\btbody\s*>\s*/gi, '');
+    if (withoutTbody && withoutTbody !== selector) {
+      try {
+        const fallback = $(withoutTbody).first();
+        if (fallback.length > 0) return fallback;
+      } catch {
+        // Ignore invalid fallback
+      }
+    }
+  }
+  return $([]);
+}
+
 export function extractTextSegmentsFromHtml(
   projectId: string,
   filePath: string,
@@ -18,9 +96,8 @@ export function extractTextSegmentsFromHtml(
 ): TextSegment[] {
   const $ = cheerio.load(htmlContent, { xml: false });
   const segments: TextSegment[] = [];
-  const targetTags = 'h1, h2, h3, h4, h5, h6, p, li, button, label, a, span, td, th, figcaption';
 
-  $(targetTags).each((idx, el) => {
+  $(LEAF_TEXT_TAGS).each((idx, el) => {
     const $el = $(el);
     // Skip elements that wrap block children to avoid duplicate parent/child extraction
     if ($el.children('h1,h2,h3,h4,h5,h6,p,li,div,table,ul,ol,button').length > 0) {
@@ -30,13 +107,7 @@ export function extractTextSegmentsFromHtml(
     if (!rawText || rawText.length < 2) return;
 
     const tagName = el.tagName?.toLowerCase() ?? 'node';
-    const idAttr = $el.attr('id');
-    const dataId = $el.attr('data-edit-id');
-    const selector = dataId
-      ? `[data-edit-id="${dataId}"]`
-      : idAttr
-      ? `#${idAttr}`
-      : `${tagName}:eq(${idx})`;
+    const selector = buildDeterministicSelector($, el);
 
     segments.push({
       id: `${projectId}::${filePath}::${selector}::${idx}`,
@@ -94,17 +165,26 @@ export function applyTextEditsToHtml(
       continue;
     }
 
-    // Handle :eq(idx) selector or standard CSS selector
+    const normOriginal = edit.originalText.replace(/\s+/g, ' ').trim();
     const eqMatch = edit.selector.match(/^([a-zA-Z0-9_-]+):eq\((\d+)\)$/);
-    let $target = eqMatch
-      ? $('h1, h2, h3, h4, h5, h6, p, li, button, label, a, span, td, th, figcaption').eq(Number(eqMatch[2]))
-      : $(edit.selector).first();
+    let $target: ReturnType<cheerio.CheerioAPI> = $([]);
+
+    if (eqMatch) {
+      const candidate = $(LEAF_TEXT_TAGS).eq(Number(eqMatch[2]));
+      const candText = candidate.text().replace(/\s+/g, ' ').trim();
+      if (candidate.length > 0 && (!normOriginal || candText === normOriginal)) {
+        $target = candidate;
+      }
+    } else {
+      $target = findCheerioTarget($, edit.selector);
+    }
 
     if ($target.length === 0) {
       // Fallback: find exact text match on leaf text elements
-      $('h1, h2, h3, h4, h5, h6, p, li, button, label, a, span, td, th, figcaption').each((_, el) => {
+      $(LEAF_TEXT_TAGS).each((_, el) => {
         const $el = $(el);
-        if ($el.text().replace(/\s+/g, ' ').trim() === edit.originalText) {
+        if ($el.children('h1,h2,h3,h4,h5,h6,p,li,div,table,ul,ol,button').length > 0) return;
+        if ($el.text().replace(/\s+/g, ' ').trim() === normOriginal) {
           $target = $el;
           return false;
         }
@@ -112,11 +192,19 @@ export function applyTextEditsToHtml(
     }
 
     if ($target.length > 0) {
-      // Preserve inner inline formatting if there is only one child span/strong, else replace text safely
-      if ($target.children().length === 0) {
-        $target.text(edit.newText);
+      const children = $target.children();
+      const nonEmptyTextNodes = $target
+        .contents()
+        .filter((_, node) => node.type === 'text' && $(node).text().trim() !== '');
+      const singleChildTag = children.length === 1 ? children[0].tagName?.toLowerCase() : '';
+      const isSingleInlineChild =
+        children.length === 1 &&
+        nonEmptyTextNodes.length === 0 &&
+        ['strong', 'em', 'b', 'i', 'u', 'span', 'small', 'mark', 'code'].includes(singleChildTag || '');
+
+      if (isSingleInlineChild) {
+        children.first().text(edit.newText);
       } else {
-        // Replace first text node or full text when safe
         $target.text(edit.newText);
       }
       appliedCount += 1;
@@ -164,18 +252,225 @@ const SKIP_DATA_KEYS = new Set([
   'quiz_slides',
 ]);
 
+function parseRelaxedJsLiteral(src: string): { ok: true; value: unknown } | { ok: false } {
+  let pos = 0;
+  const len = src.length;
+
+  const skipWsAndComments = () => {
+    while (pos < len) {
+      const ch = src[pos];
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+        pos += 1;
+        continue;
+      }
+      if (ch === '/' && src[pos + 1] === '/') {
+        pos += 2;
+        while (pos < len && src[pos] !== '\n' && src[pos] !== '\r') pos += 1;
+        continue;
+      }
+      if (ch === '/' && src[pos + 1] === '*') {
+        pos += 2;
+        while (pos < len && !(src[pos] === '*' && src[pos + 1] === '/')) pos += 1;
+        if (pos >= len) throw new Error('Unterminated block comment');
+        pos += 2;
+        continue;
+      }
+      break;
+    }
+  };
+
+  const parseString = (quote: string): string => {
+    pos += 1;
+    let out = '';
+    while (pos < len) {
+      const ch = src[pos];
+      if (ch === quote) {
+        pos += 1;
+        return out;
+      }
+      if (quote === '`' && ch === '$' && src[pos + 1] === '{') {
+        throw new Error('Template interpolation not supported');
+      }
+      if (ch === '\\') {
+        pos += 1;
+        if (pos >= len) throw new Error('Unterminated escape');
+        const esc = src[pos++];
+        if (esc === 'n') out += '\n';
+        else if (esc === 'r') out += '\r';
+        else if (esc === 't') out += '\t';
+        else if (esc === 'b') out += '\b';
+        else if (esc === 'f') out += '\f';
+        else if (esc === '\\' || esc === '\'' || esc === '"' || esc === '`') out += esc;
+        else if (esc === 'u') {
+          const hex = src.slice(pos, pos + 4);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw new Error('Invalid unicode escape');
+          out += String.fromCharCode(parseInt(hex, 16));
+          pos += 4;
+        } else if (esc === 'x') {
+          const hex = src.slice(pos, pos + 2);
+          if (!/^[0-9a-fA-F]{2}$/.test(hex)) throw new Error('Invalid hex escape');
+          out += String.fromCharCode(parseInt(hex, 16));
+          pos += 2;
+        } else if (esc === '\n') {
+          // line continuation
+        } else if (esc === '\r') {
+          if (src[pos] === '\n') pos += 1;
+        } else {
+          out += esc;
+        }
+        continue;
+      }
+      out += ch;
+      pos += 1;
+    }
+    throw new Error('Unterminated string');
+  };
+
+  const parseIdentifier = (): string => {
+    const start = pos;
+    const first = src[pos];
+    if (!/[A-Za-z_$]/.test(first)) throw new Error('Invalid identifier');
+    pos += 1;
+    while (pos < len && /[A-Za-z0-9_$]/.test(src[pos])) pos += 1;
+    return src.slice(start, pos);
+  };
+
+  const parseNumber = (): number => {
+    const rest = src.slice(pos);
+    const numMatch = rest.match(/^[+-]?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/);
+    if (!numMatch) throw new Error('Invalid number');
+    pos += numMatch[0].length;
+    const n = Number(numMatch[0]);
+    if (!Number.isFinite(n)) throw new Error('Non-finite number');
+    return n;
+  };
+
+  const parseValue = (): unknown => {
+    skipWsAndComments();
+    if (pos >= len) throw new Error('Unexpected EOF');
+    const ch = src[pos];
+    if (ch === '{') return parseObject();
+    if (ch === '[') return parseArray();
+    if (ch === '"' || ch === '\'' || ch === '`') return parseString(ch);
+    if (ch === '-' || ch === '+' || ch === '.' || (ch >= '0' && ch <= '9')) return parseNumber();
+    if (/[A-Za-z_$]/.test(ch)) {
+      const ident = parseIdentifier();
+      if (ident === 'true') return true;
+      if (ident === 'false') return false;
+      if (ident === 'null' || ident === 'undefined') return null;
+      throw new Error(`Unsupported identifier: ${ident}`);
+    }
+    throw new Error(`Unexpected char: ${ch}`);
+  };
+
+  const parseArray = (): unknown[] => {
+    pos += 1; // '['
+    const arr: unknown[] = [];
+    while (true) {
+      skipWsAndComments();
+      if (pos >= len) throw new Error('Unterminated array');
+      if (src[pos] === ']') {
+        pos += 1;
+        return arr;
+      }
+      arr.push(parseValue());
+      skipWsAndComments();
+      if (src[pos] === ',') {
+        pos += 1;
+        continue;
+      }
+      if (src[pos] === ']') {
+        pos += 1;
+        return arr;
+      }
+      throw new Error('Expected comma or ]');
+    }
+  };
+
+  const parseObject = (): Record<string, unknown> => {
+    pos += 1; // '{'
+    const obj: Record<string, unknown> = {};
+    while (true) {
+      skipWsAndComments();
+      if (pos >= len) throw new Error('Unterminated object');
+      if (src[pos] === '}') {
+        pos += 1;
+        return obj;
+      }
+      let key: string;
+      const ch = src[pos];
+      if (ch === '"' || ch === '\'' || ch === '`') {
+        key = parseString(ch);
+      } else if (/[A-Za-z_$]/.test(ch)) {
+        key = parseIdentifier();
+      } else if (ch >= '0' && ch <= '9') {
+        key = String(parseNumber());
+      } else {
+        throw new Error('Invalid object key');
+      }
+      skipWsAndComments();
+      if (src[pos] !== ':') throw new Error('Expected : after key');
+      pos += 1;
+      const val = parseValue();
+      if (key !== '__proto__' && key !== 'constructor' && key !== 'prototype') {
+        obj[key] = val;
+      }
+      skipWsAndComments();
+      if (src[pos] === ',') {
+        pos += 1;
+        continue;
+      }
+      if (src[pos] === '}') {
+        pos += 1;
+        return obj;
+      }
+      throw new Error('Expected comma or }');
+    }
+  };
+
+  try {
+    const value = parseValue();
+    skipWsAndComments();
+    if (pos !== len) return { ok: false };
+    return { ok: true, value };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export function parseJsDataAssignment(
   content: string
 ): { prefix: string; parsed: unknown; suffix: string } | null {
   const match = content.match(
-    /^((?:\s*(?:\/\*[\s\S]*?\*\/|\/\/[^\r\n]*)\s*)*\s*(?:(?:window|globalThis|self)(?:\.[A-Za-z0-9_$]+|\[['"][^'"]+['"]\])|(?:var|let|const)\s+[A-Za-z0-9_$]+)\s*=\s*)([\s\S]+?)(\s*;?\s*)$/
+    /^((?:\s*(?:\/\*[\s\S]*?\*\/|\/\/[^\r\n]*)\s*)*\s*(?:(?:window|globalThis|self)(?:\.[A-Za-z0-9_$]+|\[['"][^'"]+['"]\])|(?:var|let|const)\s+[A-Za-z0-9_$]+|export\s+default|(?:module\.)?exports(?:\.[A-Za-z0-9_$]+)?)\s*(?:=\s*|\s+))([\s\S]+?)(\s*;?\s*)$/
   );
   if (!match) return null;
-  const [, prefix, jsonBody, suffix] = match;
+  const [, prefix, rawBody, suffix] = match;
+  let trimmedBody = rawBody.trim();
+
+  // Handle JSON.parse("...") wrapper safely
+  const jsonParseCall = trimmedBody.match(/^JSON\.parse\(\s*([\s\S]+?)\s*\)$/);
+  if (jsonParseCall) {
+    const innerLit = parseRelaxedJsLiteral(jsonParseCall[1]);
+    if (innerLit.ok && typeof innerLit.value === 'string') {
+      try {
+        const parsed = JSON.parse(innerLit.value);
+        return { prefix, parsed, suffix };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
   try {
-    const parsed = JSON.parse(jsonBody);
+    const parsed = JSON.parse(trimmedBody);
     return { prefix, parsed, suffix };
   } catch {
+    const relaxed = parseRelaxedJsLiteral(trimmedBody);
+    if (relaxed.ok && relaxed.value && typeof relaxed.value === 'object') {
+      return { prefix, parsed: relaxed.value, suffix };
+    }
     return null;
   }
 }
@@ -387,8 +682,25 @@ export function applyVisualPatchToHtml(
       styles?: Record<string, string>;
     };
   }
-): { updatedHtml: string; applied: boolean } {
+): { updatedHtml: string; applied: boolean; movedSelector?: string } {
   const $ = cheerio.load(htmlContent, { xml: false });
+
+  const findMovableSibling = (
+    $el: ReturnType<cheerio.CheerioAPI>,
+    dir: 'up' | 'down'
+  ): ReturnType<cheerio.CheerioAPI> => {
+    const skipTags = new Set(['script', 'style', 'link', 'meta', 'noscript']);
+    let $sib = dir === 'up' ? $el.prev() : $el.next();
+    while ($sib.length > 0) {
+      const node = $sib[0];
+      const tag = isTagNode(node) ? node.tagName.toLowerCase() : '';
+      if (tag && !skipTags.has(tag)) {
+        return $sib;
+      }
+      $sib = dir === 'up' ? $sib.prev() : $sib.next();
+    }
+    return $([]);
+  };
 
   if (patch.action === 'insert' && patch.insertSpec) {
     let $container = $(patch.selector).first();
@@ -456,7 +768,7 @@ export function applyVisualPatchToHtml(
     return { updatedHtml: $.html(), applied: true };
   }
 
-  const $target = $(patch.selector).first();
+  const $target = findCheerioTarget($, patch.selector);
   if ($target.length === 0) {
     return { updatedHtml: htmlContent, applied: false };
   }
@@ -469,24 +781,32 @@ export function applyVisualPatchToHtml(
   if (patch.action === 'duplicate') {
     const clone = $target.clone();
     clone.removeAttr('id');
+    clone.find('[id]').removeAttr('id');
+    if (patch.insertSpec?.id) {
+      clone.attr('data-studio-insert-id', patch.insertSpec.id);
+    }
     $target.after(clone);
     return { updatedHtml: $.html(), applied: true };
   }
 
   if (patch.action === 'moveUp') {
-    const $prev = $target.prev();
-    if ($prev.length > 0) {
-      $prev.before($target);
+    const $prev = findMovableSibling($target, 'up');
+    if ($prev.length === 0) {
+      return { updatedHtml: htmlContent, applied: false };
     }
-    return { updatedHtml: $.html(), applied: true };
+    $prev.before($target);
+    const movedSelector = isTagNode($target[0]) ? buildDeterministicSelector($, $target[0]) : undefined;
+    return { updatedHtml: $.html(), applied: true, movedSelector };
   }
 
   if (patch.action === 'moveDown') {
-    const $next = $target.next();
-    if ($next.length > 0) {
-      $next.after($target);
+    const $next = findMovableSibling($target, 'down');
+    if ($next.length === 0) {
+      return { updatedHtml: htmlContent, applied: false };
     }
-    return { updatedHtml: $.html(), applied: true };
+    $next.after($target);
+    const movedSelector = isTagNode($target[0]) ? buildDeterministicSelector($, $target[0]) : undefined;
+    return { updatedHtml: $.html(), applied: true, movedSelector };
   }
 
   let mutated = false;
@@ -504,39 +824,13 @@ export function applyVisualPatchToHtml(
         styleMap.set(k.trim().toLowerCase(), v.join(':').trim());
       }
     }
-    const keyMap: Record<string, string> = {
-      color: 'color',
-      backgroundColor: 'background-color',
-      fontSize: 'font-size',
-      fontFamily: 'font-family',
-      opacity: 'opacity',
-      letterSpacing: 'letter-spacing',
-      lineHeight: 'line-height',
-      borderColor: 'border-color',
-      borderWidth: 'border-width',
-      borderStyle: 'border-style',
-      boxShadow: 'box-shadow',
-
-      textAlign: 'text-align',
-      padding: 'padding',
-      borderRadius: 'border-radius',
-      fontWeight: 'font-weight',
-      fontStyle: 'font-style',
-      textDecoration: 'text-decoration',
-      left: 'left',
-      top: 'top',
-      width: 'width',
-      height: 'height',
-      position: 'position',
-      zIndex: 'z-index',
-      display: 'display',
-    };
-    for (const [prop, cssName] of Object.entries(keyMap)) {
-      const val = (patch.styles as Record<string, string | undefined>)[prop];
-      if (val !== undefined && val !== '') {
-        styleMap.set(cssName, val);
-        mutated = true;
-      }
+    for (const [prop, val] of Object.entries(patch.styles as Record<string, string | undefined>)) {
+      if (val === undefined || val === '') continue;
+      if (/expression\s*\(|javascript:/i.test(val)) continue;
+      const cssName = prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`).toLowerCase();
+      if (!/^[a-z-]+$/.test(cssName)) continue;
+      styleMap.set(cssName, val);
+      mutated = true;
     }
     const merged = Array.from(styleMap.entries())
       .map(([k, v]) => `${k}: ${v}`)

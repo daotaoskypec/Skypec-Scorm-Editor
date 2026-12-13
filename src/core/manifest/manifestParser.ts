@@ -336,7 +336,7 @@ export function isoDurationToScorm12Time(raw: string): string {
 
 /**
  * Updates editable fields on an existing imsmanifest.xml while preserving unknown XML tags,
- * custom namespaces, and extension attributes.
+ * custom namespaces, SCORM 2004 sequencing/completionThreshold nodes, and extension attributes.
  */
 export function serializeUpdatedManifest(updated: ParsedManifest): string {
   const parser = new XMLParser(parserOptions);
@@ -351,6 +351,7 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
   manifestNode['@_identifier'] = updated.identifier || 'MANIFEST_01';
   if (updated.version) manifestNode['@_version'] = updated.version;
   if (updated.xmlBase) manifestNode['@_xml:base'] = updated.xmlBase;
+  else delete manifestNode['@_xml:base'];
 
   const is2004 = updated.scormVersion.startsWith('2004');
 
@@ -371,17 +372,39 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
     }
   }
 
-  // Ensure standard metadata
+  // Ensure standard metadata while keeping existing LOM/children
   const metaKey = Object.keys(manifestNode).find((k) => k === 'metadata' || k.endsWith(':metadata')) ?? 'metadata';
   const metaNode = ((manifestNode[metaKey] as Record<string, unknown>) ?? {}) as Record<string, unknown>;
-  metaNode['schema'] = updated.metadata.schema || 'ADL SCORM';
-  metaNode['schemaversion'] = updated.metadata.schemaversion || (is2004 ? '2004 3rd Edition' : '1.2');
+  const schemaTag = Object.keys(metaNode).find((k) => k === 'schema' || k.endsWith(':schema')) ?? 'schema';
+  const schemaVerTag =
+    Object.keys(metaNode).find((k) => k === 'schemaversion' || k.endsWith(':schemaversion')) ?? 'schemaversion';
+  metaNode[schemaTag] = updated.metadata.schema || 'ADL SCORM';
+  metaNode[schemaVerTag] = updated.metadata.schemaversion || (is2004 ? '2004 3rd Edition' : '1.2');
   manifestNode[metaKey] = metaNode;
 
-  // Update organizations
+  // Build lookup maps of existing raw XML nodes so sequencing, objectives, and custom attributes survive edits
   const orgsKey =
     Object.keys(manifestNode).find((k) => k === 'organizations' || k.endsWith(':organizations')) ?? 'organizations';
   const orgsNode = ((manifestNode[orgsKey] as Record<string, unknown>) ?? {}) as Record<string, unknown>;
+
+  const existingOrgMap = new Map<string, Record<string, unknown>>();
+  const existingItemMap = new Map<string, Record<string, unknown>>();
+  const collectExistingItems = (node: Record<string, unknown>) => {
+    const id = String(node['@_identifier'] ?? '');
+    if (id) existingItemMap.set(id, node);
+    for (const child of ensureArray(findTagByLocalName(node, 'item') as Record<string, unknown>[])) {
+      if (child && typeof child === 'object') collectExistingItems(child);
+    }
+  };
+  for (const orgRaw of ensureArray(findTagByLocalName(orgsNode, 'organization') as Record<string, unknown>[])) {
+    if (!orgRaw || typeof orgRaw !== 'object') continue;
+    const oid = String(orgRaw['@_identifier'] ?? '');
+    if (oid) existingOrgMap.set(oid, orgRaw);
+    for (const child of ensureArray(findTagByLocalName(orgRaw, 'item') as Record<string, unknown>[])) {
+      if (child && typeof child === 'object') collectExistingItems(child);
+    }
+  }
+
   const validDefaultOrg =
     updated.defaultOrganization && updated.organizations.some((o) => o.identifier === updated.defaultOrganization)
       ? updated.defaultOrganization
@@ -391,25 +414,62 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
   }
 
   const mapItemToXml = (item: ManifestItem): Record<string, unknown> => {
-    const out: Record<string, unknown> = {
-      '@_identifier': item.identifier,
-      '@_isvisible': item.isvisible !== false ? 'true' : 'false',
-      title: item.title,
-    };
+    const prev = existingItemMap.get(item.identifier);
+    const out: Record<string, unknown> = prev ? { ...prev } : {};
+    delete out['item'];
+    for (const k of Object.keys(out)) {
+      if (k.endsWith(':item')) delete out[k];
+    }
+
+    out['@_identifier'] = item.identifier;
+    out['@_isvisible'] = item.isvisible !== false ? 'true' : 'false';
+
+    const titleKey = Object.keys(out).find((k) => k === 'title' || k.endsWith(':title')) ?? 'title';
+    out[titleKey] = item.title;
+
     if (item.identifierref) out['@_identifierref'] = item.identifierref;
+    else delete out['@_identifierref'];
+
     if (item.parameters) out['@_parameters'] = item.parameters;
-    if (!is2004 && item.masteryScore !== undefined && !Number.isNaN(item.masteryScore)) {
-      out['adlcp:masteryscore'] = String(item.masteryScore);
+    else delete out['@_parameters'];
+
+    if (!is2004) {
+      if (item.masteryScore !== undefined && !Number.isNaN(item.masteryScore)) {
+        out['adlcp:masteryscore'] = String(item.masteryScore);
+      } else {
+        delete out['adlcp:masteryscore'];
+      }
+      if (item.maxTimeAllowed) {
+        out['adlcp:maxtimeallowed'] = isoDurationToScorm12Time(item.maxTimeAllowed);
+      } else {
+        delete out['adlcp:maxtimeallowed'];
+      }
+      if (item.timeLimitAction) {
+        out['adlcp:timelimitaction'] = item.timeLimitAction;
+      } else {
+        delete out['adlcp:timelimitaction'];
+      }
+      if (item.dataFromLMS) {
+        out['adlcp:datafromlms'] = item.dataFromLMS;
+      } else {
+        delete out['adlcp:datafromlms'];
+      }
+      delete out['adlcp:completionThreshold'];
+      delete out['imsss:sequencing'];
+    } else {
+      if (item.completionThreshold !== undefined && !Number.isNaN(item.completionThreshold)) {
+        out['adlcp:completionThreshold'] = String(item.completionThreshold);
+      }
+      if (item.maxTimeAllowed && item.sequencing && !out['imsss:sequencing']) {
+        // Keep existing imsss:sequencing intact when present
+      }
+      // Remove SCORM 1.2-only elements if converted/serialized as 2004
+      delete out['adlcp:masteryscore'];
+      delete out['adlcp:maxtimeallowed'];
+      delete out['adlcp:timelimitaction'];
+      delete out['adlcp:datafromlms'];
     }
-    if (!is2004 && item.maxTimeAllowed) {
-      out['adlcp:maxtimeallowed'] = isoDurationToScorm12Time(item.maxTimeAllowed);
-    }
-    if (!is2004 && item.timeLimitAction) {
-      out['adlcp:timelimitaction'] = item.timeLimitAction;
-    }
-    if (!is2004 && item.dataFromLMS) {
-      out['adlcp:datafromlms'] = item.dataFromLMS;
-    }
+
     if (item.children.length > 0) {
       out['item'] = item.children.map(mapItemToXml);
     }
@@ -417,11 +477,17 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
   };
 
   orgsNode['organization'] = updated.organizations.map((org) => {
-    const orgOut: Record<string, unknown> = {
-      '@_identifier': org.identifier,
-      ...(org.structure ? { '@_structure': org.structure } : {}),
-      title: org.title,
-    };
+    const prevOrg = existingOrgMap.get(org.identifier);
+    const orgOut: Record<string, unknown> = prevOrg ? { ...prevOrg } : {};
+    delete orgOut['item'];
+    for (const k of Object.keys(orgOut)) {
+      if (k.endsWith(':item')) delete orgOut[k];
+    }
+    orgOut['@_identifier'] = org.identifier;
+    if (org.structure) orgOut['@_structure'] = org.structure;
+    else delete orgOut['@_structure'];
+    const orgTitleKey = Object.keys(orgOut).find((k) => k === 'title' || k.endsWith(':title')) ?? 'title';
+    orgOut[orgTitleKey] = org.title;
     if (org.items.length > 0) {
       orgOut['item'] = org.items.map(mapItemToXml);
     }
@@ -429,22 +495,38 @@ export function serializeUpdatedManifest(updated: ParsedManifest): string {
   });
   manifestNode[orgsKey] = orgsNode;
 
-  // Update resources
+  // Update resources while preserving extra attributes/metadata
   const resKey =
     Object.keys(manifestNode).find((k) => k === 'resources' || k.endsWith(':resources')) ?? 'resources';
   const resNode = ((manifestNode[resKey] as Record<string, unknown>) ?? {}) as Record<string, unknown>;
+  const existingResMap = new Map<string, Record<string, unknown>>();
+  for (const rRaw of ensureArray(findTagByLocalName(resNode, 'resource') as Record<string, unknown>[])) {
+    if (!rRaw || typeof rRaw !== 'object') continue;
+    const rid = String(rRaw['@_identifier'] ?? '');
+    if (rid) existingResMap.set(rid, rRaw);
+  }
+
   resNode['resource'] = updated.resources.map((r) => {
-    const out: Record<string, unknown> = {
-      '@_identifier': r.identifier,
-      '@_type': r.type || 'webcontent',
-    };
+    const prevRes = existingResMap.get(r.identifier);
+    const out: Record<string, unknown> = prevRes ? { ...prevRes } : {};
+    delete out['file'];
+    delete out['dependency'];
+    delete out['@_adlcp:scormtype'];
+    delete out['@_adlcp:scormType'];
+    delete out['@_scormType'];
+    delete out['@_scormtype'];
+
+    out['@_identifier'] = r.identifier;
+    out['@_type'] = r.type || 'webcontent';
     if (is2004) {
       out['@_adlcp:scormType'] = r.scormType === 'sco' ? 'sco' : 'asset';
     } else {
       out['@_adlcp:scormtype'] = r.scormType === 'sco' ? 'sco' : 'asset';
     }
     if (r.href) out['@_href'] = r.href;
+    else delete out['@_href'];
     if (r.xmlBase) out['@_xml:base'] = r.xmlBase;
+    else delete out['@_xml:base'];
     if (r.files.length > 0) {
       out['file'] = Array.from(new Set(r.files)).map((f) => ({ '@_href': f }));
     }

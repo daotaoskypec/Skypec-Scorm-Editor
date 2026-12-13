@@ -3,6 +3,7 @@ import { CheckCircle2, Plus, RefreshCw, Save, Trash2, AlertTriangle } from 'luci
 import { useStudioStore } from '../../store/useStudioStore.ts';
 import { t } from '../../shared/locales.ts';
 import { ParsedManifest } from '../../shared/types.ts';
+import { parseImsManifest, serializeUpdatedManifest } from '../../core/manifest/manifestParser.ts';
 
 function cloneManifest(m: ParsedManifest): ParsedManifest {
   return JSON.parse(JSON.stringify(m));
@@ -17,6 +18,7 @@ export const ManifestEditor: React.FC = () => {
     clearManifestDraft,
     saveManifestDraft,
     setActiveProjectPayload,
+    reloadPlayer,
     setNotice,
   } = useStudioStore();
   const [saving, setSaving] = useState(false);
@@ -44,8 +46,23 @@ export const ManifestEditor: React.FC = () => {
   if (!activeProject) return null;
   const proj = activeProject.project;
 
-  const setMode = (nextMode: 'form' | 'xml') =>
-    setManifestDraftState({ projectId: proj.id, mode: nextMode });
+  const setMode = (nextMode: 'form' | 'xml') => {
+    if (nextMode === mode) return;
+    if (nextMode === 'xml') {
+      const nextXml = draft ? serializeUpdatedManifest(draft) : xmlDraft;
+      setManifestDraftState({ projectId: proj.id, mode: 'xml', xmlDraft: nextXml });
+      return;
+    }
+    try {
+      const parsed = parseImsManifest(xmlDraft);
+      setManifestDraftState({ projectId: proj.id, mode: 'form', manifest: parsed });
+    } catch (e) {
+      setNotice({
+        type: 'error',
+        text: `Mã XML chưa hợp lệ để chuyển sang Biểu mẫu: ${(e as Error).message}`,
+      });
+    }
+  };
   const setDraft = (nextManifest: ParsedManifest | null) =>
     setManifestDraftState({ projectId: proj.id, manifest: nextManifest, dirty: true });
   const setXmlDraft = (nextXml: string) =>
@@ -68,6 +85,7 @@ export const ManifestEditor: React.FC = () => {
       if (!res.ok) throw new Error(data.error || 'Không thể đồng bộ tệp vào Manifest');
       setActiveProjectPayload(data.payload);
       clearManifestDraft();
+      reloadPlayer();
       setNotice({
         type: 'success',
         text: 'Đã đồng bộ danh sách tệp thực tế trên ổ đĩa vào thẻ <resources> của Manifest.',

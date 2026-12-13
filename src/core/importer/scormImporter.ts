@@ -129,8 +129,18 @@ export async function importScormZipBuffer(params: {
     const backupZipPath = path.join(backupDir, 'original_backup.zip');
     fs.writeFileSync(backupZipPath, zipBuffer);
 
-    // Extract confined files to workspace/content
+    // Extract confined files to workspace/content (skipping OS metadata junk)
     for (const [entryName, entryObj] of Object.entries(zip.files)) {
+      const normalizedEntry = entryName.replace(/\\/g, '/').replace(/^\/+/, '');
+      const segments = normalizedEntry.split('/').filter(Boolean);
+      const leafName = segments[segments.length - 1] ?? '';
+      if (
+        segments.some((seg) => seg === '__MACOSX' || seg === '.git') ||
+        leafName === '.DS_Store' ||
+        leafName === 'Thumbs.db'
+      ) {
+        continue;
+      }
       if (entryObj.dir) {
         const dirDest = resolveConfinedPath(contentDir, entryName);
         fs.mkdirSync(dirDest, { recursive: true });
@@ -232,7 +242,7 @@ export function indexWorkspaceToDb(params: {
 
         let minified = false;
         if (['.html', '.htm', '.xml', '.js', '.css', '.json', '.txt', '.vtt', '.srt', '.svg'].includes(ext)) {
-          if (stat.size < 5 * 1024 * 1024) {
+          if (stat.size < 25 * 1024 * 1024) {
             const txt = buf.toString('utf8');
             textContents.set(rel, txt);
             minified = isMinifiedCode(txt, ext);
@@ -269,12 +279,17 @@ export function indexWorkspaceToDb(params: {
 
   walk(workspacePath);
 
-  // Locate imsmanifest.xml (prefer root, detect nested)
+  // Locate imsmanifest.xml (prefer root, then shallowest depth, then shortest path)
   const manifestCandidates = fileEntries
     .filter((f) => !f.isDirectory && f.name.toLowerCase() === 'imsmanifest.xml')
-    .sort((a, b) => a.relPath.length - b.relPath.length);
+    .sort((a, b) => {
+      const depthDiff = a.relPath.split('/').length - b.relPath.split('/').length;
+      return depthDiff !== 0 ? depthDiff : a.relPath.length - b.relPath.length;
+    });
   const manifestRelPath = manifestCandidates[0]?.relPath ?? 'imsmanifest.xml';
-  const nestedManifestWarning = Boolean(manifestCandidates[0] && manifestRelPath !== 'imsmanifest.xml');
+  const nestedManifestWarning = Boolean(
+    manifestCandidates[0] && manifestRelPath.toLowerCase() !== 'imsmanifest.xml'
+  );
   const rawManifestXml = textContents.get(manifestRelPath) ?? null;
 
   let parsedManifest: ParsedManifest | null = null;

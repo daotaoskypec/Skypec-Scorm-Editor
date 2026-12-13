@@ -18,6 +18,7 @@ export const ValidatorConverterPanel: React.FC = () => {
   const {
     activeProject,
     setActiveProjectPayload,
+    resetWorkspaceAfterMutation,
     flushPendingEditsBeforeExport,
     openProject,
     openFileInCodeEditor,
@@ -100,7 +101,11 @@ export const ValidatorConverterPanel: React.FC = () => {
       const res = await fetch(`/api/projects/${proj.id}/auto-repair`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Tự động sửa thất bại');
-      setActiveProjectPayload(data.payload);
+      if (data.changes.length > 0) {
+        resetWorkspaceAfterMutation(data.payload);
+      } else {
+        setActiveProjectPayload(data.payload);
+      }
       setNotice({
         type: data.changes.length > 0 ? 'success' : 'info',
         text:
@@ -116,11 +121,21 @@ export const ValidatorConverterPanel: React.FC = () => {
   };
 
   const fixNestedManifest = async () => {
-    const res = await fetch(`/api/projects/${proj.id}/fix-nested-manifest`, { method: 'POST' });
-    const data = await res.json();
-    if (res.ok && data.payload) {
-      setActiveProjectPayload(data.payload);
-      setNotice({ type: 'success', text: 'Đã đưa imsmanifest.xml và nội dung về thư mục gốc workspace.' });
+    setValidating(true);
+    try {
+      const flush = await flushPendingEditsBeforeExport(proj.id);
+      if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi di chuyển manifest.');
+      const res = await fetch(`/api/projects/${proj.id}/fix-nested-manifest`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Không thể đưa imsmanifest.xml về gốc.');
+      if (data.payload) {
+        resetWorkspaceAfterMutation(data.payload, { clearTabs: true });
+        setNotice({ type: 'success', text: 'Đã đưa imsmanifest.xml và nội dung về thư mục gốc workspace.' });
+      }
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      setValidating(false);
     }
   };
 

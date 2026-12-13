@@ -76,6 +76,7 @@ export interface SlideOverrideEntry {
   insertions: SlideInsertionItem[];
   deletions: string[];
   moveOrders: Array<{ selector: string; direction: 'up' | 'down' }>;
+  duplications?: Array<{ id: string; selector: string }>;
 }
 
 export interface SlideOverridesStore {
@@ -89,6 +90,7 @@ export function createEmptySlideEntry(): SlideOverrideEntry {
     insertions: [],
     deletions: [],
     moveOrders: [],
+    duplications: [],
   };
 }
 
@@ -107,6 +109,7 @@ export function parseSlideOverrides(raw: string | null | undefined): SlideOverri
           insertions: Array.isArray(v.insertions) ? [...v.insertions] : [],
           deletions: Array.isArray(v.deletions) ? [...v.deletions] : [],
           moveOrders: Array.isArray(v.moveOrders) ? [...v.moveOrders] : [],
+          duplications: Array.isArray(v.duplications) ? [...v.duplications] : [],
         };
       }
       return { version: 1, slides: normalizedSlides };
@@ -184,7 +187,12 @@ export function deleteSlideElement(
   const entry = getOrCreateSlide(store, slideKey);
   const insertMatch = selector.match(/^\[data-studio-insert-id="([^"]+)"\]$/);
   if (insertMatch) {
-    entry.insertions = entry.insertions.filter((i) => i.id !== insertMatch[1]);
+    const targetId = insertMatch[1];
+    entry.insertions = entry.insertions.filter((i) => i.id !== targetId);
+    if (Array.isArray(entry.duplications)) {
+      entry.duplications = entry.duplications.filter((d) => d.id !== targetId);
+    }
+    delete entry.transforms[selector];
     return store;
   }
   if (!entry.deletions.includes(selector)) {
@@ -231,10 +239,21 @@ export function recordSlideMoveOrder(
   store: SlideOverridesStore,
   slideKey: string,
   selector: string,
-  direction: 'up' | 'down'
+  direction: 'up' | 'down',
+  newSelector?: string
 ): SlideOverridesStore {
   const entry = getOrCreateSlide(store, slideKey);
   entry.moveOrders.push({ selector, direction });
+  if (newSelector && newSelector !== selector && entry.transforms) {
+    const oldTr = entry.transforms[selector];
+    const newTr = entry.transforms[newSelector];
+    if (oldTr !== undefined || newTr !== undefined) {
+      if (oldTr !== undefined) entry.transforms[newSelector] = oldTr;
+      else delete entry.transforms[newSelector];
+      if (newTr !== undefined) entry.transforms[selector] = newTr;
+      else delete entry.transforms[selector];
+    }
+  }
   return store;
 }
 
@@ -259,7 +278,11 @@ export function duplicateSlideElement(
       return { store, duplicated: true };
     }
   }
-  return { store, duplicated: false };
+  if (!Array.isArray(entry.duplications)) {
+    entry.duplications = [];
+  }
+  entry.duplications.push({ id: newId, selector });
+  return { store, duplicated: true };
 }
 
 export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): string {
@@ -340,7 +363,7 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
     if (isVisibleNode(stageCode) && (stageCode.textContent || '').trim()) {
       return 'slide:' + stageCode.textContent.trim();
     }
-    var dataSlide = document.querySelector('[data-slide-id].active, [data-slide-id]:not([hidden])');
+    var dataSlide = document.querySelector('[data-slide-id].active, [data-slide-id]:not([hidden]):not(.is-hidden)');
     if (dataSlide && dataSlide.getAttribute('data-slide-id')) {
       return 'slide:' + dataSlide.getAttribute('data-slide-id');
     }
@@ -686,20 +709,45 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
     return el;
   }
 
+  function hashSlideKey(k) {
+    var h = 2166136261;
+    var s = String(k || '');
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return 's_' + (h >>> 0).toString(36);
+  }
+
+  function findMovableSibling(el, dir) {
+    if (!el) return null;
+    var skip = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, NOSCRIPT: 1 };
+    var sib = dir === 'up' ? el.previousElementSibling : el.nextElementSibling;
+    while (sib) {
+      var isUi = sib.getAttribute && sib.getAttribute('data-scorm-ui') === '1';
+      if (!isUi && !skip[sib.tagName]) return sib;
+      sib = dir === 'up' ? sib.previousElementSibling : sib.nextElementSibling;
+    }
+    return null;
+  }
+
   function applyCurrentSlideOverrides() {
     if (isApplying) return;
     isApplying = true;
     try {
       var key = detectSlideKey();
       var entry = resolveSlideEntry(key);
+      var slideTag = hashSlideKey(key);
 
       // Remove runtime-inserted nodes that belong to other dynamic slides (never touch static HTML nodes)
       var existingInserted = document.querySelectorAll('[data-studio-runtime-insert="1"]');
       for (var r = 0; r < existingInserted.length; r++) {
         var node = existingInserted[r];
-        var belongs = entry && (entry.insertions || []).some(function (ins) {
-          return ins.id === node.getAttribute('data-studio-insert-id');
-        });
+        var insId = node.getAttribute('data-studio-insert-id');
+        var belongs = entry && (
+          (entry.insertions || []).some(function (ins) { return ins.id === insId; }) ||
+          (entry.duplications || []).some(function (dup) { return dup.id === insId; })
+        );
         if (!belongs && node.parentNode) {
           node.parentNode.removeChild(node);
         }
@@ -726,6 +774,23 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
         }
       }
 
+      // 1b. Dynamic DOM duplications for current slide
+      var duplications = entry.duplications || [];
+      for (var dp = 0; dp < duplications.length; dp++) {
+        var dup = duplications[dp];
+        if (!dup || !dup.id || !dup.selector) continue;
+        if (!document.querySelector('[data-studio-insert-id="' + dup.id + '"]')) {
+          var srcDup = document.querySelector(dup.selector);
+          if (srcDup && srcDup.parentNode) {
+            var dupClone = srcDup.cloneNode(true);
+            dupClone.removeAttribute('id');
+            dupClone.setAttribute('data-studio-insert-id', dup.id);
+            dupClone.setAttribute('data-studio-runtime-insert', '1');
+            srcDup.insertAdjacentElement('afterend', dupClone);
+          }
+        }
+      }
+
       // 2. Deletions
       var deletions = entry.deletions || [];
       for (var d = 0; d < deletions.length; d++) {
@@ -733,17 +798,24 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
         if (delEl && delEl.parentNode) delEl.parentNode.removeChild(delEl);
       }
 
-      // 3. Move orders
+      // 3. Move orders (idempotent per slide render instance via data-studio-mv-<m>)
       var moves = entry.moveOrders || [];
       for (var m = 0; m < moves.length; m++) {
+        var mvAttr = 'data-studio-mv-' + m;
+        if (document.querySelector('[' + mvAttr + '="' + slideTag + '"]')) {
+          continue;
+        }
         var mv = moves[m];
         var mvEl = document.querySelector(mv.selector);
-        if (mvEl && mvEl.parentNode && !mvEl.getAttribute('data-studio-moved-' + m)) {
-          mvEl.setAttribute('data-studio-moved-' + m, '1');
-          if (mv.direction === 'up' && mvEl.previousElementSibling) {
-            mvEl.parentNode.insertBefore(mvEl, mvEl.previousElementSibling);
-          } else if (mv.direction === 'down' && mvEl.nextElementSibling) {
-            mvEl.parentNode.insertBefore(mvEl.nextElementSibling, mvEl);
+        if (mvEl && mvEl.parentNode) {
+          var sib = findMovableSibling(mvEl, mv.direction);
+          mvEl.setAttribute(mvAttr, slideTag);
+          if (sib) {
+            if (mv.direction === 'up') {
+              mvEl.parentNode.insertBefore(mvEl, sib);
+            } else {
+              mvEl.parentNode.insertBefore(mvEl, sib.nextSibling);
+            }
           }
         }
       }
@@ -781,7 +853,9 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
   function ensureSlideEntry(slideKey) {
     if (!STORE.slides) STORE.slides = {};
     if (!STORE.slides[slideKey]) {
-      STORE.slides[slideKey] = { transforms: {}, insertions: [], deletions: [], moveOrders: [] };
+      STORE.slides[slideKey] = { transforms: {}, insertions: [], deletions: [], moveOrders: [], duplications: [] };
+    } else if (!Array.isArray(STORE.slides[slideKey].duplications)) {
+      STORE.slides[slideKey].duplications = [];
     }
     return STORE.slides[slideKey];
   }
@@ -796,21 +870,53 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
       if (idx >= 0) entry.insertions[idx] = item;
       else entry.insertions.push(item);
     },
+    duplicateSelector: function (slideKey, selector, newId) {
+      if (!slideKey || !selector || !newId) return;
+      var entry = ensureSlideEntry(slideKey);
+      var m = selector.match(/^\\[data-studio-insert-id="([^"]+)"\\]$/);
+      if (m) {
+        var idx = entry.insertions.findIndex(function (x) { return x.id === m[1]; });
+        if (idx >= 0) {
+          var src = entry.insertions[idx];
+          var copy = JSON.parse(JSON.stringify(src));
+          copy.id = newId;
+          entry.insertions.splice(idx + 1, 0, copy);
+          return;
+        }
+      }
+      entry.duplications.push({ id: newId, selector: selector });
+    },
     deleteSelector: function (slideKey, selector) {
       if (!slideKey || !selector) return;
       var entry = ensureSlideEntry(slideKey);
       var m = selector.match(/^\\[data-studio-insert-id="([^"]+)"\\]$/);
       if (m) {
         entry.insertions = entry.insertions.filter(function (x) { return x.id !== m[1]; });
+        entry.duplications = (entry.duplications || []).filter(function (x) { return x.id !== m[1]; });
+        if (entry.transforms) delete entry.transforms[selector];
       } else {
         if (entry.deletions.indexOf(selector) === -1) entry.deletions.push(selector);
         if (entry.transforms) delete entry.transforms[selector];
       }
     },
-    recordMove: function (slideKey, selector, direction) {
+    recordMove: function (slideKey, selector, direction, movedEl, newSelector) {
       if (!slideKey || !selector) return;
       var entry = ensureSlideEntry(slideKey);
+      var mvIdx = entry.moveOrders.length;
       entry.moveOrders.push({ selector: selector, direction: direction });
+      if (movedEl && movedEl.setAttribute) {
+        movedEl.setAttribute('data-studio-mv-' + mvIdx, hashSlideKey(slideKey));
+      }
+      if (newSelector && newSelector !== selector && entry.transforms) {
+        var oldTr = entry.transforms[selector];
+        var newTr = entry.transforms[newSelector];
+        if (oldTr !== undefined || newTr !== undefined) {
+          if (oldTr !== undefined) entry.transforms[newSelector] = oldTr;
+          else delete entry.transforms[newSelector];
+          if (newTr !== undefined) entry.transforms[selector] = newTr;
+          else delete entry.transforms[selector];
+        }
+      }
     },
     upsertTransform: function (slideKey, selector, patch) {
       if (!slideKey || !selector || !patch) return;
@@ -850,7 +956,7 @@ export function buildStudioOverridesRuntimeJs(store: SlideOverridesStore): strin
     var obs = new MutationObserver(function () {
       if (!isApplying) scheduleApply();
     });
-    obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class'] });
+    obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class', 'style'] });
   }
 })();
 `;
@@ -865,28 +971,62 @@ export function ensureHtmlIncludesOverridesScript(html: string, scriptRelPath = 
   return `${html}\n${tag}`;
 }
 
-export function ensureManifestIncludesFiles(rawManifestXml: string, relPaths: string[]): string {
+export function ensureManifestIncludesFiles(
+  rawManifestXml: string,
+  relPaths: string[],
+  targetHtmlRelPaths?: string[]
+): string {
   if (!rawManifestXml.trim() || relPaths.length === 0) return rawManifestXml;
   try {
     const parsed = parseImsManifest(rawManifestXml);
-    const targetRes = parsed.resources.find((r) => r.scormType === 'sco') ?? parsed.resources[0];
-    if (!targetRes) return rawManifestXml;
-    const additions = [...new Set(relPaths.map(rel => rel.replace(/^\/+/, '')))].filter(rel => rel && !targetRes.files.includes(rel));
-    if (!additions.length) return rawManifestXml;
-    // Patch only the resource's file list; never rebuild organizations or sequencing.
-    const escape = (v: string) => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    let changed = false;
-    const updated = rawManifestXml.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<((?:[\w.-]+:)?resource)\b((?:"[^"]*"|'[^']*'|[^'"<>])*)>([\s\S]*?)<\/\1\s*>/g, (whole, tag, attrs, body) => {
-      if (!tag || changed) return whole;
-      const id = /(?:^|\s)identifier\s*=\s*(["'])(.*?)\1/.exec(attrs)?.[2];
-      if (id !== targetRes.identifier || attrs.trimEnd().endsWith('/')) return whole;
-      const prefix = tag.includes(':') ? tag.slice(0, tag.indexOf(':') + 1) : '';
-      const files = additions.map(rel => `<${prefix}file href="${escape(rel)}"/>`).join('');
-      const dependency = body.search(/<(?:[\w.-]+:)?dependency\b/);
-      const next = dependency < 0 ? body + files : body.slice(0, dependency) + files + body.slice(dependency);
-      changed = true;
-      return `<${tag}${attrs}>${next}</${tag}>`;
+    const cleanedPaths = [...new Set(relPaths.map((rel) => rel.replace(/^\/+/, '')))].filter(Boolean);
+    if (!cleanedPaths.length) return rawManifestXml;
+
+    const normalizedTargets = new Set(
+      (targetHtmlRelPaths ?? []).map((p) => p.replace(/^\/+/, '').toLowerCase())
+    );
+    let candidateResources = parsed.resources.filter((r) => {
+      if (normalizedTargets.size > 0) {
+        const hrefNorm = (r.href || '').replace(/^\/+/, '').toLowerCase();
+        if (normalizedTargets.has(hrefNorm)) return true;
+        if (r.files.some((f) => normalizedTargets.has(f.replace(/^\/+/, '').toLowerCase()))) return true;
+      }
+      return r.scormType === 'sco';
     });
+    if (candidateResources.length === 0 && parsed.resources[0]) {
+      candidateResources = [parsed.resources[0]];
+    }
+    if (candidateResources.length === 0) return rawManifestXml;
+
+    const targetMap = new Map(candidateResources.map((r) => [r.identifier, r]));
+    const escape = (v: string) =>
+      v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    let changed = false;
+
+    const resourceRe =
+      /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<((?:[\w.-]+:)?resource)\b((?:"[^"]*"|'[^']*'|[^'"<>])*)(?:\/>|>([\s\S]*?)<\/\1\s*>)/g;
+
+    const updated = rawManifestXml.replace(resourceRe, (whole, tag, attrs, body) => {
+      if (!tag) return whole;
+      const id = /(?:^|\s)identifier\s*=\s*(["'])(.*?)\1/.exec(attrs)?.[2];
+      const resObj = id ? targetMap.get(id) : undefined;
+      if (!resObj) return whole;
+
+      const missing = cleanedPaths.filter((rel) => !resObj.files.includes(rel));
+      if (!missing.length) return whole;
+
+      const prefix = tag.includes(':') ? tag.slice(0, tag.indexOf(':') + 1) : '';
+      const filesXml = missing.map((rel) => `<${prefix}file href="${escape(rel)}"/>`).join('');
+      const cleanAttrs = attrs.replace(/\/\s*$/, '');
+      changed = true;
+      if (typeof body !== 'string') {
+        return `<${tag}${cleanAttrs}>${filesXml}</${tag}>`;
+      }
+      const dependency = body.search(/<(?:[\w.-]+:)?dependency\b/);
+      const next = dependency < 0 ? body + filesXml : body.slice(0, dependency) + filesXml + body.slice(dependency);
+      return `<${tag}${cleanAttrs}>${next}</${tag}>`;
+    });
+
     if (!changed) return rawManifestXml;
     parseImsManifest(updated);
     return updated;

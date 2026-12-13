@@ -279,3 +279,78 @@ test('SPA SCORM package roundtrip: HTML visual patch, JS/JSON data edits, and qu
   }
 });
 
+test('nested-manifest ZIP skips OS metadata, applies slide overrides inside manifestDir, and flattens cleanly on export', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scorm-nested-roundtrip-'));
+  try {
+    const db = new StudioDatabase(path.join(tmpDir, 'test.sqlite'));
+    const workspacesRoot = path.join(tmpDir, 'workspaces');
+    fs.mkdirSync(workspacesRoot, { recursive: true });
+
+    const nestedZip = new JSZip();
+    nestedZip.file('__MACOSX/._imsmanifest.xml', 'mac-garbage');
+    nestedZip.file('course/.DS_Store', 'ds-store');
+    nestedZip.file(
+      'course/imsmanifest.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<manifest identifier="NESTED_12" version="1.0"
+  xmlns="http://www.imsproject.org/xsd/imscp_rootv1p1p2"
+  xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_rootv1p2">
+  <metadata><schema>ADL SCORM</schema><schemaversion>1.2</schemaversion></metadata>
+  <organizations default="ORG_N">
+    <organization identifier="ORG_N">
+      <title>Khóa học Thư mục Con</title>
+      <item identifier="ITEM_N" identifierref="RES_N" isvisible="true">
+        <title>Bài lồng</title>
+      </item>
+    </organization>
+  </organizations>
+  <resources>
+    <resource identifier="RES_N" type="webcontent" adlcp:scormtype="sco" href="index.html">
+      <file href="index.html"/>
+    </resource>
+  </resources>
+</manifest>`
+    );
+    nestedZip.file(
+      'course/index.html',
+      '<!doctype html><html><head><title>Nested</title></head><body><h1 id="hero">Tiêu đề gốc</h1><script>window.parent.API.LMSInitialize("");</script></body></html>'
+    );
+
+    const imported = await importScormZipBuffer({
+      db,
+      workspacesRoot,
+      zipBuffer: await nestedZip.generateAsync({ type: 'nodebuffer' }),
+      originalFileName: 'nested-course.zip',
+      sourceType: 'zip',
+    });
+
+    assert.equal(imported.project.nestedManifestWarning, true);
+    assert.equal(imported.project.manifestPath, 'course/imsmanifest.xml');
+    const importedFiles = db.listProjectFiles(imported.project.id);
+    assert.equal(importedFiles.some((f) => f.relPath.includes('__MACOSX') || f.relPath.includes('.DS_Store')), false);
+
+    const row = db.getProjectRow(imported.project.id)!;
+    const htmlPath = path.join(row.workspacePath, 'course/index.html');
+    const vis = applyVisualPatchToHtml(fs.readFileSync(htmlPath, 'utf8'), {
+      selector: '#hero',
+      textContent: 'Tiêu đề lồng đã sửa',
+    });
+    assert.equal(vis.applied, true);
+    fs.writeFileSync(htmlPath, vis.updatedHtml, 'utf8');
+
+    const exported = await exportWorkspaceAsZip({
+      workspaceContentDir: row.workspacePath,
+      manifestRelPath: row.manifestPath,
+    });
+    const outZip = await JSZip.loadAsync(exported.buffer);
+    assert.ok(outZip.files['imsmanifest.xml'], 'imsmanifest.xml must be flattened to export ZIP root');
+    assert.ok(outZip.files['index.html'], 'course/index.html must be flattened to index.html at ZIP root');
+    assert.equal(outZip.files['course/index.html'], undefined);
+    const outHtml = await outZip.files['index.html'].async('string');
+    assert.ok(outHtml.includes('Tiêu đề lồng đã sửa'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+

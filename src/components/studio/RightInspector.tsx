@@ -48,10 +48,10 @@ export const RightInspector: React.FC = () => {
     currentSlideContext,
     setVisualSelection,
     updateVisualDraft,
-    setVisualOriginalText,
     commitVisualDraft,
     setActiveProjectPayload,
-    reloadPlayer,
+    resetWorkspaceAfterMutation,
+    bumpPlayerKey,
     runtimeValues,
     simulateCommitFailure,
     simulateNetworkError,
@@ -92,55 +92,77 @@ export const RightInspector: React.FC = () => {
   ).split('?')[0];
 
   const applyVisualPatch = async (action: 'update' | 'duplicate' | 'delete' | 'moveUp' | 'moveDown' = 'update') => {
+    if (action === 'update') {
+      await commitVisualDraft();
+      return;
+    }
     if (!visualSelection || !visualFilePath || patchBusy.current) return;
     patchBusy.current = true;
     try {
-    const res = await fetch(`/api/projects/${proj.id}/visual-patch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        filePath: visualFilePath,
-        originalText: visualOriginalText,
-        slideKey: currentSlideContext?.slideKey,
-        patch: {
-          selector: visualSelection.selector,
-          action,
-          textContent: action === 'update' && visualDraft?.textModified ? visualDraft.textContent : undefined,
-          buttonAction: action === 'update' && visualDraft?.actionModified ? visualDraft.buttonAction : undefined,
-          styles:
-            action === 'update' && visualDraft
-              ? { ...visualDraft.changedStyles }
-              : undefined,
-        },
-      }),
-    });
-    const data = await res.json();
-    if (res.ok && data.applied) {
-      setActiveProjectPayload(data.payload);
-      if (action === 'update' && visualDraft) {
-        setVisualOriginalText(visualDraft.textContent);
-      } else if (action === 'moveUp' || action === 'moveDown' || action === 'delete') {
-        postToVisualSandbox({ type: 'SCORM_VISUAL_DOM_ACTION', action });
-        if (action === 'delete') setVisualSelection(null);
-      } else {
-        reloadPlayer();
+      if (action !== 'delete' && isVisualDraftDirty(visualDraft)) {
+        await commitVisualDraft({ silent: true });
       }
-      setNotice({
-        type: 'success',
-        text:
-          data.sourceType === 'dynamic-data'
-            ? `Đã lưu nội dung chữ vào dữ liệu bài giảng (${(data.updatedFiles || []).join(', ')})`
-            : data.sourceType === 'slide-overrides'
-            ? `Đã lưu thay đổi cho slide hiện tại.`
-            : `Đã lưu thay đổi trực quan vào ${visualFilePath}`,
+      const newSelector =
+        action === 'moveUp'
+          ? visualSelection.movedUpSelector
+          : action === 'moveDown'
+          ? visualSelection.movedDownSelector
+          : undefined;
+      const res = await fetch(`/api/projects/${proj.id}/visual-patch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filePath: visualFilePath,
+          originalText: visualOriginalText,
+          slideKey: currentSlideContext?.slideKey,
+          patch: {
+            selector: visualSelection.selector,
+            action,
+            ...(newSelector ? { newSelector } : {}),
+          },
+        }),
       });
-    } else {
-      setNotice({
-        type: 'error',
-        text: data.reason || 'Không ánh xạ được selector để lưu trực tiếp. Hãy sửa trong Mã nguồn.',
-      });
+      const data = await res.json();
+      if (res.ok && data.applied) {
+        setActiveProjectPayload(data.payload);
+        bumpPlayerKey();
+        if (action === 'duplicate') {
+          postToVisualSandbox({
+            type: 'SCORM_VISUAL_DOM_ACTION',
+            action: 'duplicate',
+            itemId: data.duplicatedId,
+            sourceType: data.sourceType,
+          });
+        } else {
+          postToVisualSandbox({ type: 'SCORM_VISUAL_DOM_ACTION', action });
+          if (action === 'delete') setVisualSelection(null);
+        }
+        setNotice({
+          type: 'success',
+          text:
+            action === 'duplicate'
+              ? 'Đã nhân bản phần tử trên slide hiện tại.'
+              : action === 'delete'
+              ? 'Đã xóa phần tử khỏi slide hiện tại.'
+              : action === 'moveUp'
+              ? 'Đã đưa phần tử lên trước.'
+              : action === 'moveDown'
+              ? 'Đã đưa phần tử xuống sau.'
+              : data.sourceType === 'slide-overrides'
+              ? 'Đã lưu thay đổi cho slide hiện tại.'
+              : `Đã lưu thay đổi trực quan vào ${visualFilePath}`,
+        });
+      } else {
+        setNotice({
+          type: 'error',
+          text: data.reason || 'Không ánh xạ được selector để lưu trực tiếp. Hãy sửa trong Mã nguồn.',
+        });
+      }
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      patchBusy.current = false;
     }
-    } catch(e) { setNotice({type:"error",text:(e as Error).message}); } finally { patchBusy.current=false; }
   };
 
   const handleSlideMediaReplace = async (targetRelPath: string, file: File) => {
@@ -154,6 +176,7 @@ export const RightInspector: React.FC = () => {
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi thay thế tệp trên slide');
       setActiveProjectPayload(data.payload);
+      bumpPlayerKey();
       postToVisualSandbox({ type: 'SCORM_VISUAL_MEDIA_REFRESH', rawSrc: targetRelPath });
       setNotice({ type: 'success', text: `Đã thay thế tệp ${targetRelPath} trên slide hiện tại.` });
     } catch (e) {
@@ -178,6 +201,7 @@ export const RightInspector: React.FC = () => {
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi tải lên slide');
       setActiveProjectPayload(data.payload);
+      bumpPlayerKey();
       postToVisualSandbox({ type: 'SCORM_VISUAL_INSERT_PREVIEW', sourceType: data.sourceType, item: data.item });
       setNotice({ type: 'success', text: `Đã tải ${file.name} lên slide hiện tại.` });
     } catch (e) {
@@ -217,8 +241,7 @@ export const RightInspector: React.FC = () => {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Không thể khôi phục bản chụp.');
-        setActiveProjectPayload(data);
-        reloadPlayer();
+        resetWorkspaceAfterMutation(data, { clearTabs: true });
         setNotice({ type: 'success', text: `Đã khôi phục toàn bộ dự án từ "${confirmSnap.label}".` });
       }
       setConfirmSnap(null);
@@ -696,6 +719,8 @@ export const RightInspector: React.FC = () => {
                           position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
                           left: '0px',
                           top: '0px',
+                          right: 'auto',
+                          bottom: 'auto',
                           transformModified: true,
                         })
                       }
@@ -789,22 +814,67 @@ export const RightInspector: React.FC = () => {
                     </div>
                   </details>
                   <div className="flex flex-wrap gap-1 text-xs">
-                    {[-10,-1,1,10].map(delta=><React.Fragment key={delta}>{(['left','top'] as const).map(axis=><button key={axis} type="button" disabled={!['absolute','relative','fixed'].includes(visualDraft.position) || !/^-?\d+(?:\.\d+)?px$/.test(visualDraft[axis])} onClick={()=>updateVisualDraft({[axis]:`${parseFloat(visualDraft[axis])+delta}px`,transformModified:true})} className="border rounded px-2 py-1">{axis==='left'?'X':'Y'} {delta>0?'+':''}{delta}px</button>)}</React.Fragment>)}
-                    <button type="button" onClick={()=>{const w=parseFloat(visualDraft.width);if(Number.isFinite(w)&&visualDraft.width.endsWith('px'))updateVisualDraft({height:visualDraft.width,transformModified:true});}} className="border rounded px-2 py-1">Vuông hóa</button>
+                    {[-10, -1, 1, 10].map((delta) => (
+                      <React.Fragment key={delta}>
+                        {(['left', 'top'] as const).map((axis) => {
+                          const parsed = parseFloat(visualDraft[axis]);
+                          const base = Number.isFinite(parsed) ? parsed : 0;
+                          return (
+                            <button
+                              key={axis}
+                              type="button"
+                              disabled={visualSelection.capability === 'Preview Only'}
+                              onClick={() =>
+                                updateVisualDraft({
+                                  ...(visualDraft.position === 'static' ? { position: 'relative' } : {}),
+                                  [axis]: `${Math.round(base + delta)}px`,
+                                  ...(axis === 'left' && visualDraft.right && visualDraft.right !== 'auto'
+                                    ? { right: 'auto' }
+                                    : {}),
+                                  ...(axis === 'top' && visualDraft.bottom && visualDraft.bottom !== 'auto'
+                                    ? { bottom: 'auto' }
+                                    : {}),
+                                  transformModified: true,
+                                })
+                              }
+                              className="border rounded px-2 py-1 hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              {axis === 'left' ? 'X' : 'Y'} {delta > 0 ? '+' : ''}
+                              {delta}px
+                            </button>
+                          );
+                        })}
+                      </React.Fragment>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const w = parseFloat(visualDraft.width);
+                        if (Number.isFinite(w) && visualDraft.width.endsWith('px'))
+                          updateVisualDraft({ height: visualDraft.width, transformModified: true });
+                      }}
+                      className="border rounded px-2 py-1 hover:bg-black/5 cursor-pointer"
+                    >
+                      Vuông hóa
+                    </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-1 pt-1">
                     <button
                       type="button"
+                      disabled={visualSelection.canMoveUp === false}
+                      title={visualSelection.canMoveUp === false ? 'Đã ở vị trí đầu khối chứa' : 'Đưa lên trước'}
                       onClick={() => applyVisualPatch('moveUp')}
-                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer"
+                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       <ArrowUp className="w-3 h-3" />
                       <span>Lên</span>
                     </button>
                     <button
                       type="button"
+                      disabled={visualSelection.canMoveDown === false}
+                      title={visualSelection.canMoveDown === false ? 'Đã ở vị trí cuối khối chứa' : 'Đưa xuống sau'}
                       onClick={() => applyVisualPatch('moveDown')}
-                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer"
+                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       <ArrowDown className="w-3 h-3" />
                       <span>Xuống</span>

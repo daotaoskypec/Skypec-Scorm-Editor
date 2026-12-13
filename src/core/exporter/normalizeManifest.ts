@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { XMLValidator } from 'fast-xml-parser';
 import { validateXmlSafety } from '../security/xmlSecurity.ts';
 import { parseImsManifest, serializeUpdatedManifest } from '../manifest/manifestParser.ts';
@@ -117,6 +118,12 @@ export function normalizeExportManifest(raw: string, files: Set<string>): string
       throw new Error(`SCO thiếu href: ${r.identifier}`);
     }
 
+    const computeExpectedStored = (matched: string): string => {
+      const prefix = decodeURIComponent(rb.pathname.slice(1)).replace(/\/+$/, '');
+      if (!prefix) return matched;
+      return matched.startsWith(`${prefix}/`) ? matched.slice(prefix.length + 1) : path.posix.relative(prefix, matched);
+    };
+
     if (r.href) {
       const resolved = resolveInPackage(r.href, rb);
       if (!resolved.external) {
@@ -124,12 +131,7 @@ export function normalizeExportManifest(raw: string, files: Set<string>): string
         if (!matched) {
           throw new Error(`Thiếu tài nguyên khởi chạy (${r.identifier}): ${resolved.relPath}`);
         }
-        const prefix = [m.xmlBase, r.xmlBase]
-          .filter(Boolean)
-          .map((b) => b!.replace(/\\/g, '/').replace(/\/+$/, ''))
-          .join('/');
-        const expectedStored =
-          prefix && matched.startsWith(`${prefix}/`) ? matched.slice(prefix.length + 1) : matched;
+        const expectedStored = computeExpectedStored(matched);
         const [rawBase, rawSuffix = ''] = r.href.split(/([?#].*)/, 2);
         if (rawBase !== expectedStored) {
           r.href = `${expectedStored}${rawSuffix}`;
@@ -151,12 +153,7 @@ export function normalizeExportManifest(raw: string, files: Set<string>): string
         needsRewrite = true;
         continue;
       }
-      const prefix = [m.xmlBase, r.xmlBase]
-        .filter(Boolean)
-        .map((b) => b!.replace(/\\/g, '/').replace(/\/+$/, ''))
-        .join('/');
-      const expectedStored =
-        prefix && matched.startsWith(`${prefix}/`) ? matched.slice(prefix.length + 1) : matched;
+      const expectedStored = computeExpectedStored(matched);
       if (f !== expectedStored) {
         needsRewrite = true;
       }

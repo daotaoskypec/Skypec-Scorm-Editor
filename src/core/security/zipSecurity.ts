@@ -20,7 +20,7 @@ export interface ZipSecurityPolicy {
 export const DEFAULT_ZIP_SECURITY_POLICY: ZipSecurityPolicy = {
   maxFiles: 25000,
   maxTotalUncompressedBytes: 2 * 1024 * 1024 * 1024, // 2 GB
-  maxSingleFileBytes: 512 * 1024 * 1024, // 512 MB
+  maxSingleFileBytes: 2 * 1024 * 1024 * 1024, // 2 GB
   maxCompressionRatio: 100,
   blockExecutables: true,
 };

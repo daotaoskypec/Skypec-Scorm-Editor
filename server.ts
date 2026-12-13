@@ -1,8 +1,17 @@
-import { treeBytes, safeSnapshotPath, restoreSnapshotSafely, assertFreeSpace } from './src/core/storage.ts';
+import {
+  treeBytes,
+  safeSnapshotPath,
+  restoreSnapshotSafely,
+  assertStorageQuota,
+  cleanupTempStorage,
+  MAX_STUDIO_STORAGE_BYTES,
+  MAX_UPLOAD_BYTES,
+} from './src/core/storage.ts';
 import 'dotenv/config';
 import { planScorm12Repair } from './src/core/validator/autoRepair.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import multer from 'multer';
@@ -60,16 +69,75 @@ import { ParsedManifest, QuizItem, RuntimeLogEntry } from './src/shared/types.ts
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const WORKSPACES_ROOT = path.resolve(process.cwd(), 'workspaces');
+const TMP_UPLOADS_DIR = path.join(os.tmpdir(), 'scorm-studio-uploads');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(WORKSPACES_ROOT, { recursive: true });
+fs.mkdirSync(TMP_UPLOADS_DIR, { recursive: true });
+cleanupTempStorage(WORKSPACES_ROOT, TMP_UPLOADS_DIR);
 
 const db = new StudioDatabase(path.join(DATA_DIR, 'scorm-studio.sqlite'));
 
 const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 250 * 1024 * 1024 },
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      fs.mkdirSync(TMP_UPLOADS_DIR, { recursive: true });
+      cb(null, TMP_UPLOADS_DIR);
+    },
+    filename: (_req, file, cb) => {
+      const safeBase = path.basename(file.originalname || 'upload.bin').replace(/[^a-zA-Z0-9._-]/g, '_');
+      cb(null, `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${safeBase}`);
+    },
+  }),
+  limits: { fileSize: MAX_UPLOAD_BYTES },
 });
+
+function safeUnlinkTemp(filePath?: string) {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
+  } catch {
+    // Ignore temp unlink errors
+  }
+}
+
+function getStorageStatsPayload() {
+  const workspaceBytes = treeBytes(WORKSPACES_ROOT);
+  const databaseBytes = treeBytes(DATA_DIR);
+  const disk = fs.statfsSync(WORKSPACES_ROOT);
+  const freeBytes = disk.bavail * disk.bsize;
+  const totalBytes = disk.blocks * disk.bsize;
+  return {
+    workspaceBytes,
+    databaseBytes,
+    usedBytes: workspaceBytes + databaseBytes,
+    quotaBytes: MAX_STUDIO_STORAGE_BYTES,
+    freeBytes,
+    totalBytes,
+    projects: db.listProjects().map((p) => {
+      const row = db.getProjectRow(p.id)!;
+      return {
+        id: p.id,
+        name: p.courseTitle,
+        contentBytes: treeBytes(row.workspacePath),
+        backupBytes: row.backupZipPath ? treeBytes(row.backupZipPath) : 0,
+        snapshotBytes: treeBytes(path.join(path.dirname(row.workspacePath), 'snapshots')),
+      };
+    }),
+  };
+}
+
+function assertUploadFitsQuota(incomingBytes: number) {
+  const workspaceBytes = treeBytes(WORKSPACES_ROOT);
+  const databaseBytes = treeBytes(DATA_DIR);
+  const disk = fs.statfsSync(WORKSPACES_ROOT);
+  assertStorageQuota(
+    workspaceBytes + databaseBytes,
+    incomingBytes,
+    MAX_STUDIO_STORAGE_BYTES,
+    disk.bavail * disk.bsize
+  );
+}
 
 function decodeMulterFilename(rawName: string): string {
   if (!rawName) return 'package.zip';
@@ -97,6 +165,32 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function getManifestDir(manifestPath?: string): string {
+  const clean = (manifestPath || 'imsmanifest.xml').replace(/\\/g, '/').replace(/^\/+/, '');
+  const dir = path.posix.dirname(clean);
+  return dir === '.' ? '' : dir;
+}
+
+function prefixManifestDir(manifestDir: string, rel: string): string {
+  const cleanRel = rel.replace(/\\/g, '/').replace(/^\/+/, '');
+  return manifestDir ? `${manifestDir}/${cleanRel}` : cleanRel;
+}
+
+function toManifestRelative(manifestDir: string, workspaceRel: string): string {
+  const cleanRel = workspaceRel.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!manifestDir) return cleanRel;
+  return path.posix.relative(manifestDir, cleanRel);
+}
+
+function escapeXmlHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function readAllTextFilesInWorkspace(workspacePath: string, files: ReturnType<StudioDatabase['listProjectFiles']>) {
   const map = new Map<string, string>();
   for (const f of files) {
@@ -104,7 +198,7 @@ function readAllTextFilesInWorkspace(workspacePath: string, files: ReturnType<St
     if (['.html', '.htm', '.xml', '.js', '.css', '.json', '.txt', '.vtt', '.srt', '.svg'].includes(f.ext)) {
       try {
         const full = resolveConfinedPath(workspacePath, f.relPath);
-        if (fs.existsSync(full) && fs.statSync(full).size < 5 * 1024 * 1024) {
+        if (fs.existsSync(full) && fs.statSync(full).size < 25 * 1024 * 1024) {
           map.set(f.relPath, fs.readFileSync(full, 'utf8'));
         }
       } catch {
@@ -279,11 +373,13 @@ async function startServer() {
         res.status(400).json({ error: 'Vui lòng chọn tệp .zip SCORM để nhập.' });
         return;
       }
+      assertUploadFitsQuota(req.file.size);
       const originalFileName = decodeMulterFilename(req.file.originalname || 'package.zip');
+      const zipBuffer = await fs.promises.readFile(req.file.path);
       const result = await importScormZipBuffer({
         db,
         workspacesRoot: WORKSPACES_ROOT,
-        zipBuffer: req.file.buffer,
+        zipBuffer,
         originalFileName,
         sourceType: 'zip',
       });
@@ -291,6 +387,8 @@ async function startServer() {
     } catch (e) {
       console.error('[import-zip error]', e);
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      safeUnlinkTemp(req.file?.path);
     }
   });
 
@@ -302,11 +400,14 @@ async function startServer() {
         htmlContent?: string;
       };
       const courseTitle = (title || 'Bài giảng HTML5 mới').trim();
+      const escapedTitle = escapeXmlHtml(courseTitle);
       const projectId = `prj-${crypto.randomUUID().slice(0, 8)}`;
       const projectRoot = path.resolve(WORKSPACES_ROOT, projectId);
       const contentDir = path.join(projectRoot, 'content');
+      const snapId = `snap-${crypto.randomUUID()}`;
+      const snapDir = path.join(projectRoot, 'snapshots', snapId);
       fs.mkdirSync(contentDir, { recursive: true });
-      fs.mkdirSync(path.join(projectRoot, 'snapshots'), { recursive: true });
+      fs.mkdirSync(path.dirname(snapDir), { recursive: true });
 
       const is2004 = version === '2004 3rd Edition';
       const manifestXml = is2004
@@ -316,8 +417,8 @@ async function startServer() {
   xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_v1p3"
   xmlns:imsss="http://www.imsglobal.org/xsd/imsss">
   <metadata><schema>ADL SCORM</schema><schemaversion>2004 3rd Edition</schemaversion></metadata>
-  <organizations default="ORG_1"><organization identifier="ORG_1"><title>${courseTitle}</title>
-    <item identifier="SCO_1" identifierref="RES_1" isvisible="true"><title>${courseTitle}</title></item>
+  <organizations default="ORG_1"><organization identifier="ORG_1"><title>${escapedTitle}</title>
+    <item identifier="SCO_1" identifierref="RES_1" isvisible="true"><title>${escapedTitle}</title></item>
   </organization></organizations>
   <resources><resource identifier="RES_1" type="webcontent" adlcp:scormType="sco" href="index.html"><file href="index.html"/></resource></resources>
 </manifest>`
@@ -326,8 +427,8 @@ async function startServer() {
   xmlns="http://www.imsproject.org/xsd/imscp_rootv1p1p2"
   xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_rootv1p2">
   <metadata><schema>ADL SCORM</schema><schemaversion>1.2</schemaversion></metadata>
-  <organizations default="ORG_1"><organization identifier="ORG_1"><title>${courseTitle}</title>
-    <item identifier="SCO_1" identifierref="RES_1" isvisible="true"><title>${courseTitle}</title></item>
+  <organizations default="ORG_1"><organization identifier="ORG_1"><title>${escapedTitle}</title>
+    <item identifier="SCO_1" identifierref="RES_1" isvisible="true"><title>${escapedTitle}</title></item>
   </organization></organizations>
   <resources><resource identifier="RES_1" type="webcontent" adlcp:scormtype="sco" href="index.html"><file href="index.html"/></resource></resources>
 </manifest>`;
@@ -336,12 +437,12 @@ async function startServer() {
         htmlContent ||
         `<!doctype html>
 <html lang="vi">
-<head><meta charset="UTF-8" /><title>${courseTitle}</title>
+<head><meta charset="UTF-8" /><title>${escapedTitle}</title>
 <style>body{font-family:"DM Sans","Segoe UI",sans-serif;background:#F2F6F7;color:#173549;padding:32px;} .box{max-width:760px;margin:0 auto;background:#fff;border:1px solid #D6E1E6;border-radius:10px;padding:28px;} button{background:#006C99;color:#fff;border:none;padding:10px 18px;border-radius:6px;font-weight:600;cursor:pointer;}</style>
 </head>
 <body>
   <div class="box">
-    <h1>${courseTitle}</h1>
+    <h1>${escapedTitle}</h1>
     <p>Nội dung HTML5 đã được đóng gói kèm cầu nối SCORM ${version}.</p>
     <button onclick="markDone()">Đánh dấu hoàn thành</button>
     <p id="msg"></p>
@@ -360,6 +461,7 @@ async function startServer() {
 
       fs.writeFileSync(path.join(contentDir, 'imsmanifest.xml'), manifestXml, 'utf8');
       fs.writeFileSync(path.join(contentDir, 'index.html'), starterHtml, 'utf8');
+      fs.cpSync(contentDir, snapDir, { recursive: true });
 
       const indexed = indexWorkspaceToDb({
         db,
@@ -369,6 +471,21 @@ async function startServer() {
         backupZipPath: '',
         sourceType: 'zip',
       });
+      db.db
+        .prepare(
+          `INSERT INTO project_versions (id, project_id, label, note, kind, file_count, snapshot_dir, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          snapId,
+          projectId,
+          'Bản gốc HTML5',
+          `Tạo mới gói HTML5 chuẩn SCORM ${version}`,
+          'initial_backup',
+          indexed.project.fileCount,
+          snapDir,
+          new Date().toISOString()
+        );
       res.json({ project: indexed.project });
     } catch (e) {
       res.status(500).json({ error: (e as Error).message });
@@ -377,10 +494,64 @@ async function startServer() {
 
   app.get('/api/storage', (_req, res) => {
     try {
-      const disk = fs.statfsSync(WORKSPACES_ROOT);
-      res.json({ workspaceBytes: treeBytes(WORKSPACES_ROOT), databaseBytes: treeBytes(DATA_DIR), freeBytes: disk.bavail * disk.bsize, totalBytes: disk.blocks * disk.bsize,
-        projects: db.listProjects().map(p => { const row = db.getProjectRow(p.id)!; return { id:p.id, name:p.courseTitle, contentBytes:treeBytes(row.workspacePath), backupBytes:row.backupZipPath ? treeBytes(row.backupZipPath):0, snapshotBytes:treeBytes(path.join(path.dirname(row.workspacePath),'snapshots')) }; }) });
-    } catch(e) { res.status(500).json({error:(e as Error).message}); }
+      res.json(getStorageStatsPayload());
+    } catch (e) {
+      res.status(500).json({ error: (e as Error).message });
+    }
+  });
+
+  app.post('/api/storage/cleanup', (req, res) => {
+    try {
+      const { removeBackups = false } = (req.body || {}) as { removeBackups?: boolean };
+      const beforeBytes = treeBytes(WORKSPACES_ROOT) + treeBytes(DATA_DIR);
+      cleanupTempStorage(WORKSPACES_ROOT, TMP_UPLOADS_DIR);
+
+      const allProjects = db.listProjects();
+      let deletedSnapshots = 0;
+      let deletedBackups = 0;
+      for (const p of allProjects) {
+        const row = db.getProjectRow(p.id);
+        if (!row) continue;
+        const snapshotsDir = path.join(path.dirname(row.workspacePath), 'snapshots');
+        const versions = db.listVersions(p.id);
+        for (const v of versions) {
+          if (v.kind === 'initial_backup') continue;
+          try {
+            if (fs.existsSync(v.snapshotDir)) {
+              const target = safeSnapshotPath(snapshotsDir, v.snapshotDir);
+              fs.rmSync(target, { recursive: true, force: true });
+            }
+            db.db.prepare('DELETE FROM project_versions WHERE id = ? AND project_id = ?').run(v.id, p.id);
+            deletedSnapshots += 1;
+          } catch {
+            // Skip invalid snapshot entry
+          }
+        }
+        if (removeBackups && row.backupZipPath && fs.existsSync(row.backupZipPath)) {
+          fs.rmSync(row.backupZipPath, { force: true });
+          db.db.prepare("UPDATE projects SET backup_zip_path = '' WHERE id = ?").run(p.id);
+          deletedBackups += 1;
+        }
+      }
+
+      try {
+        db.db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM;');
+      } catch {
+        // Ignore vacuum errors if locked
+      }
+
+      const stats = getStorageStatsPayload();
+      const freedBytes = Math.max(0, beforeBytes - stats.usedBytes);
+      res.json({
+        ok: true,
+        freedBytes,
+        deletedSnapshots,
+        deletedBackups,
+        ...stats,
+      });
+    } catch (e) {
+      res.status(500).json({ error: (e as Error).message });
+    }
   });
   app.delete('/api/projects/:id/versions/:versionId', (req,res) => {
     const proj = db.getProjectRow(req.params.id);
@@ -585,11 +756,15 @@ async function startServer() {
 
   app.post('/api/projects/:id/files/upload', upload.single('file'), (req, res) => {
     const proj = db.getProjectRow(req.params.id);
-    if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+    if (!proj) {
+      safeUnlinkTemp(req.file?.path);
+      return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+    }
     if (!req.file) {
       return res.status(400).json({ error: 'Vui lòng chọn tệp cần tải lên.' });
     }
     try {
+      assertUploadFitsQuota(req.file.size);
       const originalName = decodeMulterFilename(req.file.originalname || 'file.bin')
         .replace(/\\/g, '/')
         .split('/')
@@ -598,7 +773,7 @@ async function startServer() {
       const relPath = targetDir ? `${targetDir}/${originalName}` : originalName;
       const dest = resolveConfinedPath(proj.workspacePath, relPath);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, req.file.buffer);
+      fs.copyFileSync(req.file.path, dest);
       registerFilesInManifest(proj, [relPath]);
       indexWorkspaceToDb({
         db,
@@ -611,6 +786,8 @@ async function startServer() {
       res.json({ ok: true, relPath, payload: loadFullProjectPayload(proj.id) });
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      safeUnlinkTemp(req.file?.path);
     }
   });
 
@@ -645,15 +822,20 @@ async function startServer() {
 
   app.post('/api/projects/:id/media/replace', upload.single('file'), (req, res) => {
     const proj = db.getProjectRow(req.params.id);
-    if (!proj) return res.status(404).json({ error: 'Project not found' });
+    if (!proj) {
+      safeUnlinkTemp(req.file?.path);
+      return res.status(404).json({ error: 'Project not found' });
+    }
     const targetRelPath = String(req.body.relPath ?? '');
     if (!req.file || !targetRelPath) {
+      safeUnlinkTemp(req.file?.path);
       return res.status(400).json({ error: 'File and target relPath are required' });
     }
     try {
+      assertUploadFitsQuota(req.file.size);
       const target = resolveConfinedPath(proj.workspacePath, targetRelPath);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, req.file.buffer);
+      fs.copyFileSync(req.file.path, target);
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -665,6 +847,8 @@ async function startServer() {
       res.json(loadFullProjectPayload(proj.id));
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      safeUnlinkTemp(req.file?.path);
     }
   });
 
@@ -706,9 +890,16 @@ async function startServer() {
       }
       const warnings: string[] = [];
       const siblingMirrorQueue: Array<{ sourcePath: string; originalText: string; newText: string }> = [];
-      const overridesJsonPath = resolveConfinedPath(proj.workspacePath, 'studio-overrides.json');
+      const manifestDir = getManifestDir(proj.manifestPath);
+      const nestedOverridesRel = prefixManifestDir(manifestDir, 'studio-overrides.json');
+      const overridesRel = fs.existsSync(resolveConfinedPath(proj.workspacePath, nestedOverridesRel))
+        ? nestedOverridesRel
+        : 'studio-overrides.json';
+      const overridesJsonPath = resolveConfinedPath(proj.workspacePath, overridesRel);
       const hasOverridesFile = fs.existsSync(overridesJsonPath);
-      const store = hasOverridesFile ? loadSlideOverrides(proj.workspacePath) : { version: 1 as const, slides: {} };
+      const store = hasOverridesFile
+        ? loadSlideOverrides(proj.workspacePath, proj.manifestPath)
+        : { version: 1 as const, slides: {} };
       let storeModified = false;
 
       for (const [filePath, fileEdits] of byFile.entries()) {
@@ -738,8 +929,9 @@ async function startServer() {
             fs.writeFileSync(target, applied.updatedHtml, 'utf8');
             if (hasOverridesFile) {
               const baseHtml = path.posix.basename(filePath);
+              const manifestRelHtml = toManifestRelative(manifestDir, filePath);
               for (const fe of fileEdits) {
-                for (const key of [`page:${filePath}`, `${baseHtml}#welcome`]) {
+                for (const key of [`page:${filePath}`, `page:${manifestRelHtml}`, `${baseHtml}#welcome`]) {
                   if (clearSlideTransformFields(store, key, fe.selector, { clearText: true })) {
                     storeModified = true;
                   }
@@ -770,7 +962,7 @@ async function startServer() {
           if (editsForSibling.length === 0) continue;
           try {
             const wfFull = resolveConfinedPath(proj.workspacePath, wf.relPath);
-            if (!fs.existsSync(wfFull) || fs.statSync(wfFull).size > 5 * 1024 * 1024) continue;
+            if (!fs.existsSync(wfFull) || fs.statSync(wfFull).size > 25 * 1024 * 1024) continue;
             let raw = fs.readFileSync(wfFull, 'utf8');
             let changed = false;
             for (const item of editsForSibling) {
@@ -806,9 +998,10 @@ async function startServer() {
       }
 
       if (storeModified && hasOverridesFile) {
+        const overridesJsRel = overridesRel.replace(/\.json$/i, '.js');
         fs.writeFileSync(overridesJsonPath, JSON.stringify(store, null, 2), 'utf8');
         fs.writeFileSync(
-          resolveConfinedPath(proj.workspacePath, 'studio-overrides.js'),
+          resolveConfinedPath(proj.workspacePath, overridesJsRel),
           buildStudioOverridesRuntimeJs(store),
           'utf8'
         );
@@ -843,10 +1036,19 @@ async function startServer() {
     '.webm',
   ]);
 
-  const loadSlideOverrides = (workspacePath: string): SlideOverridesStore => {
-    const jsonTarget = resolveConfinedPath(workspacePath, 'studio-overrides.json');
-    if (!fs.existsSync(jsonTarget)) return { version: 1, slides: {} };
-    return parseSlideOverrides(fs.readFileSync(jsonTarget, 'utf8'));
+  const loadSlideOverrides = (workspacePath: string, manifestPath?: string): SlideOverridesStore => {
+    const manifestDir = getManifestDir(manifestPath);
+    const primaryTarget = resolveConfinedPath(workspacePath, prefixManifestDir(manifestDir, 'studio-overrides.json'));
+    if (fs.existsSync(primaryTarget)) {
+      return parseSlideOverrides(fs.readFileSync(primaryTarget, 'utf8'));
+    }
+    if (manifestDir) {
+      const rootFallback = resolveConfinedPath(workspacePath, 'studio-overrides.json');
+      if (fs.existsSync(rootFallback)) {
+        return parseSlideOverrides(fs.readFileSync(rootFallback, 'utf8'));
+      }
+    }
+    return { version: 1, slides: {} };
   };
 
   const persistSlideOverrides = (
@@ -855,16 +1057,20 @@ async function startServer() {
     htmlRelPath: string,
     extraManifestFiles: string[] = []
   ) => {
-    const jsonTarget = resolveConfinedPath(proj.workspacePath, 'studio-overrides.json');
-    const jsTarget = resolveConfinedPath(proj.workspacePath, 'studio-overrides.js');
+    const manifestDir = getManifestDir(proj.manifestPath);
+    const jsonWorkspaceRel = prefixManifestDir(manifestDir, 'studio-overrides.json');
+    const jsWorkspaceRel = prefixManifestDir(manifestDir, 'studio-overrides.js');
+    const jsonTarget = resolveConfinedPath(proj.workspacePath, jsonWorkspaceRel);
+    const jsTarget = resolveConfinedPath(proj.workspacePath, jsWorkspaceRel);
+    fs.mkdirSync(path.dirname(jsonTarget), { recursive: true });
     fs.writeFileSync(jsonTarget, JSON.stringify(store, null, 2), 'utf8');
     fs.writeFileSync(jsTarget, buildStudioOverridesRuntimeJs(store), 'utf8');
 
-    const cleanHtmlPath = (htmlRelPath || 'index.html').split('?')[0];
+    const cleanHtmlPath = (htmlRelPath || 'index.html').split('?')[0].replace(/\\/g, '/').replace(/^\/+/, '');
     const htmlTarget = resolveConfinedPath(proj.workspacePath, cleanHtmlPath);
     if (fs.existsSync(htmlTarget)) {
       const dir = path.posix.dirname(cleanHtmlPath);
-      const relScript = dir === '.' ? 'studio-overrides.js' : path.posix.relative(dir, 'studio-overrides.js');
+      const relScript = dir === '.' ? jsWorkspaceRel : path.posix.relative(dir, jsWorkspaceRel);
       const rawHtml = fs.readFileSync(htmlTarget, 'utf8');
       const nextHtml = ensureHtmlIncludesOverridesScript(rawHtml, relScript);
       if (nextHtml !== rawHtml) {
@@ -875,11 +1081,17 @@ async function startServer() {
     const manifestTarget = resolveConfinedPath(proj.workspacePath, proj.manifestPath || 'imsmanifest.xml');
     if (fs.existsSync(manifestTarget)) {
       const rawXml = fs.readFileSync(manifestTarget, 'utf8');
-      const updatedXml = ensureManifestIncludesFiles(rawXml, [
-        'studio-overrides.json',
-        'studio-overrides.js',
-        ...extraManifestFiles,
-      ]);
+      const manifestRelFiles = [
+        toManifestRelative(manifestDir, jsonWorkspaceRel),
+        toManifestRelative(manifestDir, jsWorkspaceRel),
+        ...extraManifestFiles.map((f) => toManifestRelative(manifestDir, f)),
+      ].filter((rel) => rel && !rel.startsWith('..'));
+      const targetHtmlRel = toManifestRelative(manifestDir, cleanHtmlPath);
+      const updatedXml = ensureManifestIncludesFiles(
+        rawXml,
+        manifestRelFiles,
+        targetHtmlRel && !targetHtmlRel.startsWith('..') ? [targetHtmlRel] : undefined
+      );
       if (updatedXml !== rawXml) {
         fs.writeFileSync(manifestTarget, updatedXml, 'utf8');
       }
@@ -888,12 +1100,23 @@ async function startServer() {
 
   const registerFilesInManifest = (
     proj: NonNullable<ReturnType<typeof db.getProjectRow>>,
-    relFiles: string[]
+    relFiles: string[],
+    targetHtmlRelPath?: string
   ) => {
     const manifestTarget = resolveConfinedPath(proj.workspacePath, proj.manifestPath || 'imsmanifest.xml');
     if (!fs.existsSync(manifestTarget) || relFiles.length === 0) return;
+    const manifestDir = getManifestDir(proj.manifestPath);
+    const manifestRelFiles = relFiles
+      .map((f) => toManifestRelative(manifestDir, f))
+      .filter((rel) => rel && !rel.startsWith('..'));
+    if (manifestRelFiles.length === 0) return;
     const rawXml = fs.readFileSync(manifestTarget, 'utf8');
-    const updatedXml = ensureManifestIncludesFiles(rawXml, relFiles);
+    const targetHtmlRel = targetHtmlRelPath ? toManifestRelative(manifestDir, targetHtmlRelPath) : '';
+    const updatedXml = ensureManifestIncludesFiles(
+      rawXml,
+      manifestRelFiles,
+      targetHtmlRel && !targetHtmlRel.startsWith('..') ? [targetHtmlRel] : undefined
+    );
     if (updatedXml !== rawXml) {
       fs.writeFileSync(manifestTarget, updatedXml, 'utf8');
     }
@@ -906,31 +1129,57 @@ async function startServer() {
       filePath: string;
       originalText?: string;
       slideKey?: string;
-      patch: Parameters<typeof applyVisualPatchToHtml>[1];
+      patch: Parameters<typeof applyVisualPatchToHtml>[1] & { newSelector?: string };
     };
     try {
       const cleanHtmlPath = (filePath || 'index.html').split('?')[0];
       const target = resolveConfinedPath(proj.workspacePath, cleanHtmlPath);
       const html = fs.readFileSync(target, 'utf8');
+      const manifestDir = getManifestDir(proj.manifestPath);
       const effectiveSlideKey = slideKey || `page:${cleanHtmlPath}`;
       const isDynamicSlide = effectiveSlideKey.startsWith('slide:');
       const action = patch.action || 'update';
+      const generatedDuplicateId = action === 'duplicate' ? `ins-${crypto.randomUUID().slice(0, 8)}` : undefined;
 
       // For static HTML pages and static #welcome sections inside HTML files, patch HTML directly first
       if (!isDynamicSlide) {
-        const result = applyVisualPatchToHtml(html, patch);
+        const htmlPatch =
+          action === 'duplicate' && generatedDuplicateId
+            ? { ...patch, insertSpec: { ...(patch.insertSpec || { kind: 'text' as const }), id: generatedDuplicateId } }
+            : patch;
+        const result = applyVisualPatchToHtml(html, htmlPatch);
+        if (!result.applied && (action === 'moveUp' || action === 'moveDown')) {
+          res.json({
+            applied: false,
+            reason:
+              action === 'moveUp'
+                ? 'Phần tử đã ở vị trí đầu tiên trong khối chứa.'
+                : 'Phần tử đã ở vị trí cuối cùng trong khối chứa.',
+            payload: loadFullProjectPayload(proj.id),
+          });
+          return;
+        }
         if (result.applied) {
           fs.writeFileSync(target, result.updatedHtml, 'utf8');
           const hasButtonAction =
             (action === 'insert' && patch.insertSpec?.buttonAction && patch.insertSpec.buttonAction.type !== 'none') ||
             (patch.buttonAction && patch.buttonAction.type !== 'none');
-          const overridesJsonPath = resolveConfinedPath(proj.workspacePath, 'studio-overrides.json');
-          const store = fs.existsSync(overridesJsonPath) ? loadSlideOverrides(proj.workspacePath) : null;
+          const overridesJsonPath = resolveConfinedPath(
+            proj.workspacePath,
+            prefixManifestDir(manifestDir, 'studio-overrides.json')
+          );
+          const hasOverrides = fs.existsSync(overridesJsonPath) || fs.existsSync(resolveConfinedPath(proj.workspacePath, 'studio-overrides.json'));
+          const store = hasOverrides ? loadSlideOverrides(proj.workspacePath, proj.manifestPath) : null;
           let clearedOverride = false;
+          const candidateKeys = Array.from(
+            new Set([
+              effectiveSlideKey,
+              `page:${cleanHtmlPath}`,
+              `page:${toManifestRelative(manifestDir, cleanHtmlPath)}`,
+              `${path.posix.basename(cleanHtmlPath)}#welcome`,
+            ])
+          );
           if (store && (action === 'update' || action === 'delete')) {
-            const candidateKeys = Array.from(
-              new Set([effectiveSlideKey, `page:${cleanHtmlPath}`, `${path.posix.basename(cleanHtmlPath)}#welcome`])
-            );
             for (const k of candidateKeys) {
               if (
                 clearSlideTransformFields(store, k, patch.selector, {
@@ -942,10 +1191,30 @@ async function startServer() {
               }
             }
           }
+          if (
+            store &&
+            (action === 'moveUp' || action === 'moveDown') &&
+            result.movedSelector &&
+            result.movedSelector !== patch.selector
+          ) {
+            for (const k of candidateKeys) {
+              const entry = store.slides[k];
+              if (!entry?.transforms) continue;
+              const oldTr = entry.transforms[patch.selector];
+              const newTr = entry.transforms[result.movedSelector];
+              if (oldTr !== undefined || newTr !== undefined) {
+                if (oldTr !== undefined) entry.transforms[result.movedSelector] = oldTr;
+                else delete entry.transforms[result.movedSelector];
+                if (newTr !== undefined) entry.transforms[patch.selector] = newTr;
+                else delete entry.transforms[patch.selector];
+                clearedOverride = true;
+              }
+            }
+          }
           if (hasButtonAction || clearedOverride) {
             persistSlideOverrides(
               proj,
-              store ?? loadSlideOverrides(proj.workspacePath),
+              store ?? loadSlideOverrides(proj.workspacePath, proj.manifestPath),
               cleanHtmlPath
             );
           }
@@ -957,7 +1226,13 @@ async function startServer() {
             backupZipPath: proj.backupZipPath,
             sourceType: proj.sourceType,
           });
-          res.json({ applied: true, sourceType: 'html', payload: loadFullProjectPayload(proj.id) });
+          res.json({
+            applied: true,
+            sourceType: 'html',
+            ...(result.movedSelector ? { movedSelector: result.movedSelector } : {}),
+            ...(generatedDuplicateId ? { duplicatedId: generatedDuplicateId } : {}),
+            payload: loadFullProjectPayload(proj.id),
+          });
           return;
         }
       }
@@ -987,7 +1262,7 @@ async function startServer() {
           if (skipDataFiles.has(path.posix.basename(wf.relPath).toLowerCase())) continue;
           try {
             const wfFull = resolveConfinedPath(proj.workspacePath, wf.relPath);
-            if (!fs.existsSync(wfFull) || fs.statSync(wfFull).size > 5 * 1024 * 1024) continue;
+            if (!fs.existsSync(wfFull) || fs.statSync(wfFull).size > 25 * 1024 * 1024) continue;
             const rawData = fs.readFileSync(wfFull, 'utf8');
             const patched = applyDynamicTextPatchToContent(rawData, wfExt, originalText, patch.textContent);
             if (patched.applied) {
@@ -1000,7 +1275,7 @@ async function startServer() {
         }
       }
 
-      const store = loadSlideOverrides(proj.workspacePath);
+      const store = loadSlideOverrides(proj.workspacePath, proj.manifestPath);
       let appliedOverride = false;
       let clearedStaleOverride = false;
 
@@ -1046,14 +1321,20 @@ async function startServer() {
         deleteSlideElement(store, effectiveSlideKey, patch.selector);
         appliedOverride = true;
       } else if (action === 'moveUp' || action === 'moveDown') {
-        recordSlideMoveOrder(store, effectiveSlideKey, patch.selector, action === 'moveUp' ? 'up' : 'down');
+        recordSlideMoveOrder(
+          store,
+          effectiveSlideKey,
+          patch.selector,
+          action === 'moveUp' ? 'up' : 'down',
+          patch.newSelector
+        );
         appliedOverride = true;
       } else if (action === 'duplicate') {
         const dup = duplicateSlideElement(
           store,
           effectiveSlideKey,
           patch.selector,
-          `ins-${crypto.randomUUID().slice(0, 8)}`
+          generatedDuplicateId || `ins-${crypto.randomUUID().slice(0, 8)}`
         );
         appliedOverride = dup.duplicated;
       } else if (action === 'update') {
@@ -1096,6 +1377,10 @@ async function startServer() {
           applied: true,
           sourceType: dynamicDataUpdatedFiles.length > 0 && !appliedOverride ? 'dynamic-data' : 'slide-overrides',
           updatedFiles: dynamicDataUpdatedFiles,
+          ...(action === 'moveUp' || action === 'moveDown'
+            ? { movedSelector: patch.newSelector || patch.selector }
+            : {}),
+          ...(generatedDuplicateId ? { duplicatedId: generatedDuplicateId } : {}),
           payload: loadFullProjectPayload(proj.id),
         });
         return;
@@ -1113,11 +1398,15 @@ async function startServer() {
 
   app.post('/api/projects/:id/slide-media/upload', upload.single('file'), (req, res) => {
     const proj = db.getProjectRow(req.params.id);
-    if (!proj) return res.status(404).json({ error: 'Project not found' });
+    if (!proj) {
+      safeUnlinkTemp(req.file?.path);
+      return res.status(404).json({ error: 'Project not found' });
+    }
     if (!req.file) {
       return res.status(400).json({ error: 'Vui lòng chọn tệp media (Ảnh, Audio hoặc Video).' });
     }
     try {
+      assertUploadFitsQuota(req.file.size);
       const mode = String(req.body.mode || 'insert') as 'replace' | 'insert';
       const originalName = decodeMulterFilename(req.file.originalname || 'media.bin');
       const ext = path.extname(originalName).toLowerCase();
@@ -1134,7 +1423,7 @@ async function startServer() {
         }
         const target = resolveConfinedPath(proj.workspacePath, targetRelPath);
         fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, req.file.buffer);
+        fs.copyFileSync(req.file.path, target);
         indexWorkspaceToDb({
           db,
           projectId: proj.id,
@@ -1154,12 +1443,13 @@ async function startServer() {
 
       const rawBase = path.basename(originalName, ext).replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'media';
       const safeFileName = `${Date.now()}-${rawBase}${ext}`;
-      const newRelPath = `assets/studio/${safeFileName}`;
+      const manifestDir = getManifestDir(proj.manifestPath);
+      const newRelPath = prefixManifestDir(manifestDir, `assets/studio/${safeFileName}`);
       const absTarget = resolveConfinedPath(proj.workspacePath, newRelPath);
       fs.mkdirSync(path.dirname(absTarget), { recursive: true });
-      fs.writeFileSync(absTarget, req.file.buffer);
+      fs.copyFileSync(req.file.path, absTarget);
 
-      const filePath = String(req.body.filePath || 'index.html').split('?')[0];
+      const filePath = String(req.body.filePath || prefixManifestDir(manifestDir, 'index.html')).split('?')[0];
       const slideKey = String(req.body.slideKey || `page:${filePath}`);
       const containerSelector = String(req.body.containerSelector || '');
       const inferredKind: 'image' | 'audio' | 'video' =
@@ -1227,9 +1517,9 @@ async function startServer() {
         }
       }
       if (insertedIntoHtml) {
-        registerFilesInManifest(proj, [newRelPath]);
+        registerFilesInManifest(proj, [newRelPath], filePath);
       } else {
-        const store = loadSlideOverrides(proj.workspacePath);
+        const store = loadSlideOverrides(proj.workspacePath, proj.manifestPath);
         appendSlideInsertion(store, slideKey, item);
         persistSlideOverrides(proj, store, filePath, [newRelPath]);
       }
@@ -1253,6 +1543,8 @@ async function startServer() {
       });
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      safeUnlinkTemp(req.file?.path);
     }
   });
 
@@ -1283,7 +1575,7 @@ async function startServer() {
         if (skipSibling.has(path.posix.basename(wf.relPath).toLowerCase())) continue;
         try {
           const wfFull = resolveConfinedPath(proj.workspacePath, wf.relPath);
-          if (!fs.existsSync(wfFull) || fs.statSync(wfFull).size > 5 * 1024 * 1024) continue;
+          if (!fs.existsSync(wfFull) || fs.statSync(wfFull).size > 25 * 1024 * 1024) continue;
           const sibRaw = fs.readFileSync(wfFull, 'utf8');
           const mirrored = mergeUpdatedQuestionsByIdIntoCourseData(sibRaw, wfExt, items);
           if (mirrored.changed) {
@@ -1312,9 +1604,13 @@ async function startServer() {
     const proj = db.getProjectRow(req.params.id);
     if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
     try {
-      const relPath = String((req.body as { filePath?: string })?.filePath || 'data/quiz-questions.json')
+      const manifestDir = getManifestDir(proj.manifestPath);
+      const requestedPath = String((req.body as { filePath?: string })?.filePath || 'data/quiz-questions.json')
         .replace(/\\/g, '/')
         .replace(/^\/+/, '');
+      const relPath = manifestDir && !requestedPath.startsWith(`${manifestDir}/`)
+        ? prefixManifestDir(manifestDir, requestedPath)
+        : requestedPath;
       const target = resolveConfinedPath(proj.workspacePath, relPath);
       if (fs.existsSync(target)) {
         return res.status(400).json({ error: `Tệp ${relPath} đã tồn tại.` });
@@ -1548,6 +1844,8 @@ async function startServer() {
         .run(`exp-${crypto.randomUUID()}`, proj.id, 'scorm_zip', outName, buffer.length, new Date().toISOString());
 
       res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
       res.setHeader(
         'Content-Disposition',
         `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(outName)}`
@@ -1573,7 +1871,7 @@ async function startServer() {
     const snapDir = path.join(path.dirname(proj.workspacePath), 'snapshots', snapId);
     try {
     fs.mkdirSync(path.dirname(snapDir), {recursive:true});
-    assertFreeSpace(path.dirname(snapDir), treeBytes(proj.workspacePath));
+    assertUploadFitsQuota(treeBytes(proj.workspacePath));
     fs.cpSync(proj.workspacePath, snapDir, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
     db.db
       .prepare(
@@ -1715,6 +2013,8 @@ async function startServer() {
         "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:;"
       );
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
 
       if (ext === '.html' || ext === '.htm') {
         let html = fs.readFileSync(target, 'utf8');
@@ -1754,60 +2054,59 @@ async function startServer() {
     var relHtmlPath = getRelHtmlPath();
     var fileBase = relHtmlPath.split("/").pop() || "index.html";
     var welcomeEl = document.getElementById("welcome");
+    var tocId = document.querySelector('[data-page-id][aria-current="page"]');
+    var slideIdEl = document.getElementById("slide-id");
+    var tocIdx = document.querySelector('[data-page-index][aria-current="page"]');
+    var scEl = document.getElementById("screen-count");
+    var stageEl = document.getElementById("stage-code");
+    var dataSlide = document.querySelector('[data-slide-id].active, [data-slide-id]:not([hidden]):not(.is-hidden)');
+
+    var slideKey = "";
     if (isSlideContainerVisible(welcomeEl)) {
-      var card = welcomeEl.querySelector(".welcome-card") || welcomeEl;
-      var wTitle = (welcomeEl.querySelector("h1, h2, .welcome-title") || {}).textContent || "Màn hình chào mừng";
-      return {
-        slideKey: fileBase + "#welcome",
-        slideTitle: wTitle.replace(/\\s+/g, " ").trim(),
-        filePath: relHtmlPath,
-        containerEl: card,
-        containerSelector: welcomeEl.querySelector(".welcome-card") ? "#welcome .welcome-card" : "#welcome"
-      };
+      slideKey = fileBase + "#welcome";
+    } else if (tocId && tocId.getAttribute("data-page-id")) {
+      slideKey = "slide:" + tocId.getAttribute("data-page-id");
+    } else if (isSlideContainerVisible(slideIdEl) && (slideIdEl.textContent || "").trim()) {
+      slideKey = "slide:" + slideIdEl.textContent.trim();
+    } else if (tocIdx && tocIdx.getAttribute("data-page-index") !== null) {
+      slideKey = "slide:idx:" + tocIdx.getAttribute("data-page-index");
+    } else if (isSlideContainerVisible(scEl) && (scEl.textContent || "").trim()) {
+      slideKey = "slide:screen:" + scEl.textContent.trim().split("/")[0].trim();
+    } else if (isSlideContainerVisible(stageEl) && (stageEl.textContent || "").trim()) {
+      slideKey = "slide:" + stageEl.textContent.trim();
+    } else if (dataSlide && dataSlide.getAttribute("data-slide-id")) {
+      slideKey = "slide:" + dataSlide.getAttribute("data-slide-id");
+    } else {
+      slideKey = "page:" + relHtmlPath + (window.location.hash || "");
     }
-    var lessonEl = document.getElementById("lesson-content");
-    if (isSlideContainerVisible(lessonEl)) {
-      var tocIdx = document.querySelector('[data-page-index][aria-current="page"]');
-      var scEl = document.getElementById("screen-count");
-      var idxVal = tocIdx ? tocIdx.getAttribute("data-page-index") : null;
-      var sKey = idxVal !== null
-        ? ("slide:idx:" + idxVal)
-        : (scEl && scEl.textContent ? "slide:screen:" + scEl.textContent.trim().split("/")[0].trim() : ("page:" + relHtmlPath));
-      var h1 = lessonEl.querySelector("h1, h2");
-      var sTitle = (h1 && h1.textContent) || (tocIdx && tocIdx.textContent) || sKey;
-      return {
-        slideKey: sKey,
-        slideTitle: sTitle.replace(/\\s+/g, " ").trim(),
-        filePath: relHtmlPath,
-        containerEl: lessonEl,
-        containerSelector: "#lesson-content"
-      };
-    }
-    var slideCard = document.getElementById("slide-card");
-    if (isSlideContainerVisible(slideCard)) {
-      var tocId = document.querySelector('[data-page-id][aria-current="page"]');
-      var slideIdEl = document.getElementById("slide-id");
-      var sid = (tocId && tocId.getAttribute("data-page-id")) || (slideIdEl && slideIdEl.textContent ? slideIdEl.textContent.trim() : "");
-      var cTitle = (slideCard.querySelector("h1, h2") || {}).textContent || (tocId && tocId.textContent) || sid || "Slide hiện tại";
-      return {
-        slideKey: sid ? ("slide:" + sid) : ("page:" + relHtmlPath),
-        slideTitle: cTitle.replace(/\\s+/g, " ").trim(),
-        filePath: relHtmlPath,
-        containerEl: slideCard,
-        containerSelector: "#slide-card"
-      };
-    }
-    var dataSlide = document.querySelector('[data-slide-id].active, [data-slide-id]:not([hidden])');
-    var containerEl = dataSlide;
-    var containerSelector = dataSlide ? ('[data-slide-id="' + dataSlide.getAttribute("data-slide-id") + '"]') : "";
-    if (!containerEl) {
-      var cardCandidates = ["main", ".card .content", ".wrap .body", ".box", ".slide-content", ".page-content", "article"];
-      for (var cIdx = 0; cIdx < cardCandidates.length; cIdx++) {
-        var cNode = document.querySelector(cardCandidates[cIdx]);
-        if (isSlideContainerVisible(cNode)) {
-          containerEl = cNode;
-          containerSelector = cardCandidates[cIdx];
-          break;
+
+    var containerEl = null;
+    var containerSelector = "";
+    if (isSlideContainerVisible(welcomeEl)) {
+      var wCard = welcomeEl.querySelector(".welcome-card");
+      containerEl = wCard || welcomeEl;
+      containerSelector = wCard ? "#welcome .welcome-card" : "#welcome";
+    } else {
+      var lessonEl = document.getElementById("lesson-content");
+      var slideCard = document.getElementById("slide-card");
+      if (isSlideContainerVisible(lessonEl)) {
+        containerEl = lessonEl;
+        containerSelector = "#lesson-content";
+      } else if (isSlideContainerVisible(slideCard)) {
+        containerEl = slideCard;
+        containerSelector = "#slide-card";
+      } else if (dataSlide) {
+        containerEl = dataSlide;
+        containerSelector = '[data-slide-id="' + dataSlide.getAttribute("data-slide-id") + '"]';
+      } else {
+        var cardCandidates = ["main", ".card .content", ".wrap .body", ".box", ".slide-content", ".page-content", "article"];
+        for (var cIdx = 0; cIdx < cardCandidates.length; cIdx++) {
+          var cNode = document.querySelector(cardCandidates[cIdx]);
+          if (isSlideContainerVisible(cNode)) {
+            containerEl = cNode;
+            containerSelector = cardCandidates[cIdx];
+            break;
+          }
         }
       }
     }
@@ -1815,10 +2114,18 @@ async function startServer() {
       containerEl = document.body;
       containerSelector = "body";
     }
-    var dTitle = (containerEl && containerEl.querySelector("h1, h2") && containerEl.querySelector("h1, h2").textContent) || document.title || relHtmlPath;
+
+    var headingEl = containerEl && containerEl.querySelector ? containerEl.querySelector("h1, h2, .welcome-title") : null;
+    var slideTitle =
+      (headingEl && headingEl.textContent) ||
+      (tocId && tocId.textContent) ||
+      (tocIdx && tocIdx.textContent) ||
+      document.title ||
+      (isSlideContainerVisible(welcomeEl) ? "Màn hình chào mừng" : slideKey);
+
     return {
-      slideKey: dataSlide ? ("slide:" + dataSlide.getAttribute("data-slide-id")) : ("page:" + relHtmlPath + (window.location.hash || "")),
-      slideTitle: dTitle.replace(/\\s+/g, " ").trim(),
+      slideKey: slideKey,
+      slideTitle: String(slideTitle || relHtmlPath).replace(/\\s+/g, " ").trim(),
       filePath: relHtmlPath,
       containerEl: containerEl,
       containerSelector: containerSelector
@@ -1945,7 +2252,7 @@ async function startServer() {
         break;
       }
     });
-    ctxObs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "src"] });
+    ctxObs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "src", "style"] });
   }
   window.addEventListener("message", function (ev) {
     if (!ev.data) return;
@@ -1975,7 +2282,32 @@ async function startServer() {
   var lastHighlight = null;
   var selectedEl = null;
   var overlayEl = null;
+  var dragBarEl = null;
   var dragState = null;
+  var suppressNextClick = false;
+
+  function findMovableSibling(el, dir) {
+    if (!el) return null;
+    var skip = { SCRIPT: 1, STYLE: 1, LINK: 1, META: 1, NOSCRIPT: 1 };
+    var sib = dir === "up" ? el.previousElementSibling : el.nextElementSibling;
+    while (sib) {
+      var isUi = sib.getAttribute && sib.getAttribute("data-scorm-ui") === "1";
+      if (!isUi && !skip[sib.tagName]) return sib;
+      sib = dir === "up" ? sib.previousElementSibling : sib.nextElementSibling;
+    }
+    return null;
+  }
+
+  function computeShiftedNthSelector(el, sel, sib, dir) {
+    if (!el || !sel || !sib) return undefined;
+    if (el.getAttribute("data-studio-insert-id") || el.getAttribute("data-edit-id")) return sel;
+    if (el.id && /^[a-zA-Z_][\\w-]*$/.test(el.id)) return sel;
+    if (sib.tagName !== el.tagName) return sel;
+    var m = sel.match(/^(.*:nth-of-type\\()(\\d+)(\\))$/);
+    if (!m) return sel;
+    var nextIdx = Math.max(1, Number(m[2]) + (dir === "up" ? -1 : 1));
+    return m[1] + nextIdx + m[3];
+  }
 
   function clearHoverOutline() {
     if (lastHighlight && lastHighlight !== selectedEl) {
@@ -1991,13 +2323,13 @@ async function startServer() {
     overlayEl.setAttribute("data-scorm-ui", "1");
     overlayEl.style.cssText = "position:fixed;display:none;pointer-events:none;border:2px solid #006C99;box-sizing:border-box;z-index:2147483640;user-select:none;-webkit-user-select:none;";
 
-    var dragBar = document.createElement("button");
-    dragBar.type = "button";
-    dragBar.setAttribute("data-scorm-ui", "1");
-    dragBar.setAttribute("data-studio-handle", "move");
-    dragBar.textContent = "✥ Di chuyển";
-    dragBar.style.cssText = "position:absolute;top:-24px;left:0;height:22px;padding:0 8px;background:#006C99;color:#fff;border:1px solid #004e70;border-radius:4px;font:600 11px/20px system-ui,sans-serif;cursor:move;pointer-events:auto;touch-action:none;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.2);user-select:none;-webkit-user-select:none;";
-    overlayEl.appendChild(dragBar);
+    dragBarEl = document.createElement("button");
+    dragBarEl.type = "button";
+    dragBarEl.setAttribute("data-scorm-ui", "1");
+    dragBarEl.setAttribute("data-studio-handle", "move");
+    dragBarEl.textContent = "✥ Di chuyển";
+    dragBarEl.style.cssText = "position:absolute;top:-24px;left:0;height:22px;padding:0 8px;background:#006C99;color:#fff;border:1px solid #004e70;border-radius:4px;font:600 11px/20px system-ui,sans-serif;cursor:move;pointer-events:auto;touch-action:none;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.2);user-select:none;-webkit-user-select:none;";
+    overlayEl.appendChild(dragBarEl);
 
     var handles = [
       { dir: "e", css: "right:-5px;top:50%;transform:translateY(-50%);width:10px;height:18px;cursor:ew-resize;" },
@@ -2028,7 +2360,16 @@ async function startServer() {
       return;
     }
     ov.style.display = "block";
-    for(var h of ov.children) h.style.display = interactionMode === "transform" ? "" : "none";
+    for (var h of ov.children) h.style.display = interactionMode === "transform" ? "" : "none";
+    if (dragBarEl) {
+      if (r.top < 28) {
+        dragBarEl.style.top = "2px";
+        dragBarEl.style.left = "2px";
+      } else {
+        dragBarEl.style.top = "-24px";
+        dragBarEl.style.left = "0px";
+      }
+    }
     ov.style.left = r.left + "px";
     ov.style.top = r.top + "px";
     ov.style.width = r.width + "px";
@@ -2042,60 +2383,168 @@ async function startServer() {
     var d = dragState;
     if (!d) return;
     dragState = null;
-    if (cancel) d.el.style.cssText = d.original;
-    if (!cancel && d.moved && d.el === selectedEl) {
-      var info = detectCurrentSlideInfo();
-      if (window.__SCORM_STUDIO_OVERRIDES__ && info.slideKey) window.__SCORM_STUDIO_OVERRIDES__.upsertTransform(info.slideKey,d.selector,{styles:d.styles});
+    if (d.captureTarget && typeof d.captureTarget.releasePointerCapture === "function") {
+      try { d.captureTarget.releasePointerCapture(d.pointer); } catch (_) {}
     }
-    if (!cancel && d.moved && d.el === selectedEl) {
-      window.parent.postMessage({type:"SCORM_VISUAL_TRANSFORM",payload:{selector:d.selector,styles:d.styles}}, "*");
+    if (document.body) {
+      document.body.style.userSelect = d.savedBodyUserSelect || "";
+    }
+    if (cancel) {
+      d.el.style.cssText = d.original;
+    } else {
+      d.el.style.transition = d.savedTransition || "";
+    }
+    if (!cancel && d.moved) {
+      suppressNextClick = true;
+      setTimeout(function() { suppressNextClick = false; }, 120);
+      if (d.el === selectedEl) {
+        var info = detectCurrentSlideInfo();
+        if (window.__SCORM_STUDIO_OVERRIDES__ && info.slideKey) {
+          window.__SCORM_STUDIO_OVERRIDES__.upsertTransform(info.slideKey, d.selector, { styles: d.styles });
+        }
+        window.parent.postMessage({ type: "SCORM_VISUAL_TRANSFORM", payload: { selector: d.selector, styles: d.styles } }, "*");
+      }
     }
     syncOverlayPosition();
   }
-  document.addEventListener("pointerdown", function(e) {
-    if (interactionMode !== "transform" || !selectedEl || e.button !== 0) return;
-    var handle = e.target.closest && e.target.closest("[data-studio-handle]");
-    if (!handle || !overlayEl.contains(handle)) return;
-    e.preventDefault(); e.stopImmediatePropagation();
-    var el = selectedEl, cs = getComputedStyle(el), rect = el.getBoundingClientRect();
-    var parent = el.offsetParent || el.parentElement;
-    if (!parent) return;
+
+  function startDragSession(el, mode, e, captureTarget) {
+    if (!el || el === document.body || el === document.documentElement) return;
+    var cs = getComputedStyle(el);
+    var rect = el.getBoundingClientRect();
+    var parent = el.offsetParent || el.parentElement || document.body;
     var pr = parent.getBoundingClientRect();
-    var sx = pr.width / (parent.offsetWidth || pr.width) || 1;
-    var sy = pr.height / (parent.offsetHeight || pr.height) || 1;
-    // Use the actual containing block and CSS pixel dimensions, not the scaled rectangle.
-    if (cs.position === "fixed" || cs.position === "sticky") return;
-    var left = parseFloat(cs.left), top = parseFloat(cs.top);
-    if (!Number.isFinite(left)) left = cs.position === "absolute" ? el.offsetLeft - (parseFloat(cs.marginLeft)||0) : -(parseFloat(cs.right)||0);
-    if (!Number.isFinite(top)) top = cs.position === "absolute" ? el.offsetTop - (parseFloat(cs.marginTop)||0) : -(parseFloat(cs.bottom)||0);
-    dragState = {el:el, selector:buildDomSelectorSafe(el), pointer:e.pointerId, mode:handle.getAttribute("data-studio-handle"), x:e.clientX,y:e.clientY, sx:sx,sy:sy,left:left,top:top,rectLeft:rect.left,rectTop:rect.top,position:cs.position, w:parseFloat(cs.width)||el.offsetWidth,h:parseFloat(cs.height)||el.offsetHeight,original:el.style.cssText,moved:false,styles:{}};
-    try { handle.setPointerCapture(e.pointerId); } catch (_) {}
-  }, true);
-  document.addEventListener("pointermove", function(e) {
-    var d=dragState; if (!d || d.pointer !== e.pointerId) return;
-    if (!d.el.isConnected || d.el !== selectedEl) {finishDrag(true);return;}
-    var dx=(e.clientX-d.x)/d.sx, dy=(e.clientY-d.y)/d.sy;
-    if (!d.moved && Math.hypot(e.clientX-d.x,e.clientY-d.y)<5) return;
-    d.moved=true; e.preventDefault(); e.stopImmediatePropagation();
-    if(d.mode === "move") {
-      d.styles.position=d.position === "static" ? "relative" : d.position;
-      d.styles.left=(d.left+dx)+"px"; d.styles.top=(d.top+dy)+"px";
-      Object.assign(d.el.style,d.styles);
-      // Correct the first-frame offset for centered/anchored elements without accumulating drift.
-      var actual=d.el.getBoundingClientRect();
-      d.styles.left=(d.left+dx+(d.rectLeft+e.clientX-d.x-actual.left)/d.sx)+"px";
-      d.styles.top=(d.top+dy+(d.rectTop+e.clientY-d.y-actual.top)/d.sy)+"px";
-    } else {
-      if(d.mode === "e" || d.mode === "se") d.styles.width=Math.max(4,Math.round(d.w+dx))+"px";
-      if(d.mode === "s" || d.mode === "se") d.styles.height=Math.max(4,Math.round(d.h+dy))+"px";
+    var sx = (parent.offsetWidth && pr.width) ? (pr.width / parent.offsetWidth) : 1;
+    var sy = (parent.offsetHeight && pr.height) ? (pr.height / parent.offsetHeight) : 1;
+    if (!Number.isFinite(sx) || sx <= 0.05) sx = 1;
+    if (!Number.isFinite(sy) || sy <= 0.05) sy = 1;
+
+    var left = parseFloat(cs.left);
+    var top = parseFloat(cs.top);
+    if (!Number.isFinite(left)) {
+      left = cs.position === "absolute" ? (el.offsetLeft - (parseFloat(cs.marginLeft) || 0)) : 0;
     }
-    Object.assign(d.el.style,d.styles); syncOverlayPosition();
-  },true);
-  document.addEventListener("pointerup",function(e){if(dragState && dragState.pointer===e.pointerId){e.stopImmediatePropagation();finishDrag(false);}},true);
-  document.addEventListener("pointercancel",function(){finishDrag(true);},true);
-  document.addEventListener("lostpointercapture",function(){finishDrag(true);},true);
-  window.addEventListener("blur",function(){finishDrag(true);});
-  document.addEventListener("keydown",function(e){if(e.key==="Escape" && dragState) finishDrag(true);});
+    if (!Number.isFinite(top)) {
+      top = cs.position === "absolute" ? (el.offsetTop - (parseFloat(cs.marginTop) || 0)) : 0;
+    }
+
+    dragState = {
+      el: el,
+      selector: buildDomSelectorSafe(el),
+      pointer: e.pointerId,
+      mode: mode,
+      x: e.clientX,
+      y: e.clientY,
+      sx: sx,
+      sy: sy,
+      left: left,
+      top: top,
+      corrX: 0,
+      corrY: 0,
+      calibrated: false,
+      hasRight: cs.right !== "auto" && cs.left === "auto",
+      hasBottom: cs.bottom !== "auto" && cs.top === "auto",
+      rectLeft: rect.left,
+      rectTop: rect.top,
+      position: cs.position,
+      display: cs.display,
+      w: Math.max(4, Math.round(rect.width / sx)),
+      h: Math.max(4, Math.round(rect.height / sy)),
+      original: el.style.cssText,
+      savedTransition: el.style.transition,
+      savedBodyUserSelect: document.body ? document.body.style.userSelect : "",
+      captureTarget: captureTarget || null,
+      requireThreshold: !captureTarget,
+      moved: false,
+      styles: {}
+    };
+    if (captureTarget && typeof captureTarget.setPointerCapture === "function") {
+      try { captureTarget.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+  }
+
+  document.addEventListener("dragstart", function(e) {
+    if (interactionMode !== "navigate") {
+      e.preventDefault();
+    }
+  }, true);
+
+  document.addEventListener("pointerdown", function(e) {
+    if (interactionMode !== "transform" || e.button !== 0) return;
+    var handle = e.target && e.target.closest ? e.target.closest("[data-studio-handle]") : null;
+    if (handle && overlayEl && overlayEl.contains(handle) && selectedEl) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      startDragSession(selectedEl, handle.getAttribute("data-studio-handle") || "move", e, handle);
+      return;
+    }
+    if (e.target && e.target.closest && e.target.closest('[data-scorm-ui="1"]')) return;
+    if (!e.target || e.target === document.body || e.target === document.documentElement) return;
+    var targetEl = (selectedEl && (e.target === selectedEl || selectedEl.contains(e.target))) ? selectedEl : e.target;
+    startDragSession(targetEl, "move", e, null);
+  }, true);
+
+  document.addEventListener("pointermove", function(e) {
+    var d = dragState;
+    if (!d || d.pointer !== e.pointerId) return;
+    if (!d.el.isConnected) { finishDrag(true); return; }
+    var dist = Math.hypot(e.clientX - d.x, e.clientY - d.y);
+    if (!d.moved && dist < 4) return;
+    if (!d.moved) {
+      d.moved = true;
+      if (selectedEl !== d.el) {
+        selectDomElement(d.el);
+        d.selector = buildDomSelectorSafe(d.el);
+      }
+      if (document.body) document.body.style.userSelect = "none";
+      d.el.style.transition = "none";
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var dx = (e.clientX - d.x) / d.sx;
+    var dy = (e.clientY - d.y) / d.sy;
+    if (d.mode === "move") {
+      var nextPos = d.position === "static" ? "relative" : d.position;
+      d.styles.position = nextPos;
+      if (d.hasRight) d.styles.right = "auto";
+      if (d.hasBottom) d.styles.bottom = "auto";
+      if (!d.calibrated) {
+        d.el.style.position = nextPos;
+        if (d.hasRight) d.el.style.right = "auto";
+        if (d.hasBottom) d.el.style.bottom = "auto";
+        d.el.style.left = d.left + "px";
+        d.el.style.top = d.top + "px";
+        var baseRect = d.el.getBoundingClientRect();
+        d.corrX = (d.rectLeft - baseRect.left) / d.sx;
+        d.corrY = (d.rectTop - baseRect.top) / d.sy;
+        d.calibrated = true;
+      }
+      d.styles.left = Math.round(d.left + d.corrX + dx) + "px";
+      d.styles.top = Math.round(d.top + d.corrY + dy) + "px";
+    } else {
+      if (d.display === "inline") d.styles.display = "inline-block";
+      d.styles.boxSizing = "border-box";
+      if (d.mode === "e" || d.mode === "se") d.styles.width = Math.max(8, Math.round(d.w + dx)) + "px";
+      if (d.mode === "s" || d.mode === "se") d.styles.height = Math.max(8, Math.round(d.h + dy)) + "px";
+    }
+    Object.assign(d.el.style, d.styles);
+    syncOverlayPosition();
+  }, true);
+
+  document.addEventListener("pointerup", function(e) {
+    if (dragState && dragState.pointer === e.pointerId) {
+      if (dragState.moved) e.stopImmediatePropagation();
+      finishDrag(!dragState.moved);
+    }
+  }, true);
+  document.addEventListener("pointercancel", function() { finishDrag(true); }, true);
+  document.addEventListener("lostpointercapture", function() {
+    if (dragState) finishDrag(!dragState.moved);
+  }, true);
+  window.addEventListener("blur", function() {
+    if (dragState) finishDrag(!dragState.moved);
+  });
+  document.addEventListener("keydown", function(e) { if (e.key === "Escape" && dragState) finishDrag(true); });
 
   function hasBlockChildren(el) {
     if (!el || !el.children) return false;
@@ -2110,13 +2559,17 @@ async function startServer() {
     if (!el || el === document.body || el === document.documentElement) return;
     if (el.closest && el.closest('[data-scorm-ui="1"]')) return;
     if (selectedEl === el) return;
-    finishDrag(true);
+    if (dragState && dragState.el !== el) {
+      finishDrag(true);
+    }
     selectedEl = el;
     clearHoverOutline();
     syncOverlayPosition();
     var cs = window.getComputedStyle(el);
     var rect = el.getBoundingClientRect();
     var selector = buildDomSelectorSafe(el);
+    var prevSib = findMovableSibling(el, "up");
+    var nextSib = findMovableSibling(el, "down");
     var relHtmlPath = getRelHtmlPath();
     var attrs = {};
     for (var i = 0; i < el.attributes.length; i++) {
@@ -2135,6 +2588,10 @@ async function startServer() {
         tagName: el.tagName.toLowerCase(),
         textContent: canEditText ? el.textContent : "",
         textEditable: canEditText,
+        canMoveUp: Boolean(prevSib),
+        canMoveDown: Boolean(nextSib),
+        movedUpSelector: computeShiftedNthSelector(el, selector, prevSib, "up"),
+        movedDownSelector: computeShiftedNthSelector(el, selector, nextSib, "down"),
         styles: {
           color: cs.color,
           backgroundColor: cs.backgroundColor,
@@ -2155,11 +2612,14 @@ async function startServer() {
           textDecoration: cs.textDecorationLine || cs.textDecoration,
           left: el.style.left || (cs.left !== "auto" ? cs.left : "0px"),
           top: el.style.top || (cs.top !== "auto" ? cs.top : "0px"),
+          right: el.style.right || cs.right,
+          bottom: el.style.bottom || cs.bottom,
           width: el.style.width || (Math.round(rect.width) + "px"),
           height: el.style.height || (Math.round(rect.height) + "px"),
           position: el.style.position || cs.position,
           zIndex: el.style.zIndex || cs.zIndex,
-          display: el.style.display || cs.display
+          display: el.style.display || cs.display,
+          boxSizing: el.style.boxSizing || cs.boxSizing
         },
         attributes: attrs,
         buttonAction: parsedAction,
@@ -2229,6 +2689,12 @@ async function startServer() {
   }
 
   document.addEventListener("click", function(e){
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (e.target && e.target.closest && e.target.closest('[data-scorm-ui="1"]')) return;
     if (bypassVisualTrap || interactionMode === "navigate") {
       clearHoverOutline();
@@ -2441,18 +2907,42 @@ async function startServer() {
       var act = ev.data.action;
       var domInfo = detectCurrentSlideInfo();
       var domSel = buildDomSelectorSafe(selectedEl);
-      if (act === "moveUp" && selectedEl.previousElementSibling) {
-        selectedEl.parentNode.insertBefore(selectedEl, selectedEl.previousElementSibling);
-        if (domInfo.slideKey && window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.recordMove) {
-          window.__SCORM_STUDIO_OVERRIDES__.recordMove(domInfo.slideKey, domSel, "up");
+      if (act === "moveUp") {
+        var prevMovable = findMovableSibling(selectedEl, "up");
+        if (prevMovable) {
+          selectedEl.parentNode.insertBefore(selectedEl, prevMovable);
+          var newSelUp = buildDomSelectorSafe(selectedEl);
+          if (domInfo.slideKey && window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.recordMove) {
+            window.__SCORM_STUDIO_OVERRIDES__.recordMove(domInfo.slideKey, domSel, "up", selectedEl, newSelUp);
+          }
+          var movedUp = selectedEl; selectedEl = null; selectDomElement(movedUp);
         }
-        var moved = selectedEl; selectedEl = null; selectDomElement(moved);
-      } else if (act === "moveDown" && selectedEl.nextElementSibling) {
-        selectedEl.parentNode.insertBefore(selectedEl.nextElementSibling, selectedEl);
-        if (domInfo.slideKey && window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.recordMove) {
-          window.__SCORM_STUDIO_OVERRIDES__.recordMove(domInfo.slideKey, domSel, "down");
+      } else if (act === "moveDown") {
+        var nextMovable = findMovableSibling(selectedEl, "down");
+        if (nextMovable) {
+          selectedEl.parentNode.insertBefore(selectedEl, nextMovable.nextSibling);
+          var newSelDown = buildDomSelectorSafe(selectedEl);
+          if (domInfo.slideKey && window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.recordMove) {
+            window.__SCORM_STUDIO_OVERRIDES__.recordMove(domInfo.slideKey, domSel, "down", selectedEl, newSelDown);
+          }
+          var movedDown = selectedEl; selectedEl = null; selectDomElement(movedDown);
         }
-        var moved = selectedEl; selectedEl = null; selectDomElement(moved);
+      } else if (act === "duplicate") {
+        var dupId = ev.data.itemId || ("ins-" + Date.now().toString(36));
+        var dupClone = selectedEl.cloneNode(true);
+        dupClone.removeAttribute("id");
+        var dupChildIds = dupClone.querySelectorAll ? dupClone.querySelectorAll("[id]") : [];
+        for (var dci = 0; dci < dupChildIds.length; dci++) dupChildIds[dci].removeAttribute("id");
+        dupClone.setAttribute("data-studio-insert-id", dupId);
+        if ((domInfo.slideKey && domInfo.slideKey.indexOf("slide:") === 0) || ev.data.sourceType === "slide-overrides") {
+          dupClone.setAttribute("data-studio-runtime-insert", "1");
+        }
+        if (domInfo.slideKey && window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.duplicateSelector) {
+          window.__SCORM_STUDIO_OVERRIDES__.duplicateSelector(domInfo.slideKey, domSel, dupId);
+        }
+        selectedEl.insertAdjacentElement("afterend", dupClone);
+        scanAndEmitSlideContext();
+        selectDomElement(dupClone);
       } else if (act === "delete") {
         if (domInfo.slideKey && window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.deleteSelector) {
           window.__SCORM_STUDIO_OVERRIDES__.deleteSelector(domInfo.slideKey, domSel);
@@ -2498,12 +2988,15 @@ async function startServer() {
     if (st.position) selectedEl.style.position = st.position;
     if (st.left !== undefined && st.left !== "") selectedEl.style.left = st.left;
     if (st.top !== undefined && st.top !== "") selectedEl.style.top = st.top;
+    if (st.right !== undefined && st.right !== "") selectedEl.style.right = st.right;
+    if (st.bottom !== undefined && st.bottom !== "") selectedEl.style.bottom = st.bottom;
     if (st.width !== undefined && st.width !== "") selectedEl.style.width = st.width;
     if (st.height !== undefined && st.height !== "") selectedEl.style.height = st.height;
     if (st.zIndex !== undefined && st.zIndex !== "") selectedEl.style.zIndex = st.zIndex;
     if (st.borderRadius !== undefined && st.borderRadius !== "") selectedEl.style.borderRadius = st.borderRadius;
     if (st.padding !== undefined && st.padding !== "") selectedEl.style.padding = st.padding;
     if (st.display !== undefined && st.display !== "") selectedEl.style.display = st.display;
+    if (st.boxSizing !== undefined && st.boxSizing !== "") selectedEl.style.boxSizing = st.boxSizing;
     var pvInfo = detectCurrentSlideInfo();
     if (pvInfo.slideKey && window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.upsertTransform) {
       window.__SCORM_STUDIO_OVERRIDES__.upsertTransform(pvInfo.slideKey, buildDomSelectorSafe(selectedEl), p);
@@ -2542,7 +3035,11 @@ async function startServer() {
 
   app.use((err: Error, _req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (err instanceof multer.MulterError) {
-      res.status(400).json({ error: `Lỗi tải tệp lên: ${err.message}` });
+      const msg =
+        err.code === 'LIMIT_FILE_SIZE'
+          ? 'Tệp tải lên vượt quá giới hạn tối đa 2 GB.'
+          : `Lỗi tải tệp lên: ${err.message}`;
+      res.status(400).json({ error: msg });
       return;
     }
     if (err) {
@@ -2553,9 +3050,10 @@ async function startServer() {
     next();
   });
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`SCORM STUDIO PRO server running on http://localhost:${PORT}`);
   });
+  server.requestTimeout = 30 * 60 * 1000;
 }
 
 startServer();

@@ -11,7 +11,7 @@ import {
   Sparkles,
   Undo2,
 } from 'lucide-react';
-import { useStudioStore } from '../../store/useStudioStore.ts';
+import { isVisualDraftDirty, useStudioStore } from '../../store/useStudioStore.ts';
 import { t } from '../../shared/locales.ts';
 
 interface HeaderBarProps {
@@ -31,9 +31,19 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     language,
     activeProject,
     closeProject,
+    centerTab,
     activeCodePath,
     openTabs,
+    textDrafts,
+    quizDraft,
+    manifestDraft,
+    visualSelection,
+    visualDraft,
     saveCodeFile,
+    saveTextDrafts,
+    saveQuizFiles,
+    saveManifestDraft,
+    commitVisualDraft,
     undoCodeEdit,
     redoCodeEdit,
     setCenterTab,
@@ -43,6 +53,16 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
   const currentTab = openTabs.find((tab) => tab.relPath === activeCodePath);
   const hasUnsavedCode = Boolean(currentTab && currentTab.content !== currentTab.savedContent);
+  const hasUnsavedVisual = Boolean(visualSelection && isVisualDraftDirty(visualDraft));
+  const hasUnsavedText = Boolean(
+    activeProject?.textSegments.some((seg) => textDrafts[seg.id] !== undefined && textDrafts[seg.id] !== seg.currentText)
+  );
+  const hasUnsavedQuiz = Boolean(
+    activeProject && quizDraft?.projectId === activeProject.project.id && quizDraft.dirtyFiles.length > 0
+  );
+  const hasUnsavedManifest = Boolean(
+    activeProject && manifestDraft?.projectId === activeProject.project.id && manifestDraft.dirty
+  );
 
   if (!activeProject) {
     // Clean 3-zone Top Bar Contract on Dashboard
@@ -129,40 +149,75 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       </div>
 
       <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
-        {currentTab && (
-          <>
-            <button
-              type="button"
-              onClick={() => saveCodeFile(proj.id, currentTab.relPath)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                hasUnsavedCode
-                  ? 'bg-[#EECD2B] text-[#173549] hover:bg-[#DFBE1D]'
-                  : 'bg-white/15 text-white hover:bg-white/25'
-              }`}
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{t(language, 'save')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => undoCodeEdit(currentTab.relPath)}
-              disabled={currentTab.undoStack.length === 0}
-              aria-label={t(language, 'undo')}
-              className="p-1.5 rounded bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white cursor-pointer"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => redoCodeEdit(currentTab.relPath)}
-              disabled={currentTab.redoStack.length === 0}
-              aria-label={t(language, 'redo')}
-              className="p-1.5 rounded bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white cursor-pointer"
-            >
-              <Redo2 className="w-3.5 h-3.5" />
-            </button>
-          </>
-        )}
+        {((centerTab === 'code' && currentTab) ||
+          (centerTab === 'visual' && visualSelection && visualDraft) ||
+          centerTab === 'text' ||
+          centerTab === 'quiz' ||
+          centerTab === 'manifest') && (() => {
+          const isDirty =
+            centerTab === 'code'
+              ? hasUnsavedCode
+              : centerTab === 'visual'
+              ? hasUnsavedVisual
+              : centerTab === 'text'
+              ? hasUnsavedText
+              : centerTab === 'quiz'
+              ? hasUnsavedQuiz
+              : hasUnsavedManifest;
+
+          const handleHeaderSave = () => {
+            if (centerTab === 'code' && currentTab) {
+              void saveCodeFile(proj.id, currentTab.relPath);
+            } else if (centerTab === 'visual') {
+              void commitVisualDraft();
+            } else if (centerTab === 'text') {
+              void saveTextDrafts();
+            } else if (centerTab === 'quiz') {
+              void saveQuizFiles();
+            } else if (centerTab === 'manifest') {
+              void saveManifestDraft();
+            }
+          };
+
+          return (
+            <>
+              <button
+                type="button"
+                onClick={handleHeaderSave}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                  isDirty
+                    ? 'bg-[#EECD2B] text-[#173549] hover:bg-[#DFBE1D]'
+                    : 'bg-white/15 text-white hover:bg-white/25'
+                }`}
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{isDirty ? `${t(language, 'save')}*` : t(language, 'save')}</span>
+              </button>
+              {centerTab === 'code' && currentTab && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => undoCodeEdit(currentTab.relPath)}
+                    disabled={currentTab.undoStack.length === 0}
+                    aria-label={t(language, 'undo')}
+                    className="p-1.5 rounded bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white cursor-pointer"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => redoCodeEdit(currentTab.relPath)}
+                    disabled={currentTab.redoStack.length === 0}
+                    aria-label={t(language, 'redo')}
+                    className="p-1.5 rounded bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white cursor-pointer"
+                  >
+                    <Redo2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </>
+          );
+        })()}
 
         <button
           type="button"

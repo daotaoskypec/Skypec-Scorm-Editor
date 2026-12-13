@@ -111,6 +111,7 @@ export const LeftSidebar: React.FC = () => {
     setActiveProjectPayload,
     syncAfterFileDelete,
     syncAfterFileRename,
+    bumpPlayerKey,
     currentSlideContext,
     setNotice,
   } = useStudioStore();
@@ -281,6 +282,7 @@ export const LeftSidebar: React.FC = () => {
         uploadedCount += 1;
       }
       setActiveProjectPayload(latestPayload);
+      bumpPlayerKey();
       setNotice({
         type: 'success',
         text: `Đã tải lên ${uploadedCount} tệp${selectedDir ? ` vào "${selectedDir}"` : ''} và cập nhật manifest.`,
