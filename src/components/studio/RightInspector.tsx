@@ -23,13 +23,23 @@ import {
   Underline,
   Upload,
 } from 'lucide-react';
-import { isVisualDraftDirty, useStudioStore } from '../../store/useStudioStore.ts';
+import { isVisualDraftDirty, useStudioStore, type VisualDraft } from '../../store/useStudioStore.ts';
 import type { ButtonActionType } from '../../shared/types.ts';
 import { t } from '../../shared/locales.ts';
 import { flattenScos } from '../../core/manifest/manifestParser.ts';
 import { ConfirmDialog } from '../common/Modals.tsx';
 import { fetchJson, parseJsonResponse, uploadFileSmart } from '../../shared/apiClient.ts';
 import { isCroppableRasterImagePath, resolveWorkspaceImagePath } from '../../core/media/imageCropMath.ts';
+import {
+  buildEffectPatchFromConfig,
+  DEFAULT_ELEMENT_EFFECT_CONFIG,
+  parseEffectConfigFromElement,
+  STUDIO_HOVER_EFFECTS,
+  STUDIO_MOTION_EFFECTS,
+  type ElementEffectConfig,
+  type StudioHoverEffectId,
+  type StudioMotionEffectId,
+} from '../../core/editor/elementEffects.ts';
 import { ImageCropModal } from './ImageCropModal.tsx';
 
 function postToVisualSandbox(message: unknown) {
@@ -53,6 +63,7 @@ export const RightInspector: React.FC = () => {
     setVisualSelection,
     updateVisualDraft,
     commitVisualDraft,
+    triggerReplayEffect,
     setActiveProjectPayload,
     resetWorkspaceAfterMutation,
     bumpPlayerKey,
@@ -866,6 +877,257 @@ export const RightInspector: React.FC = () => {
                       <label>Đổ bóng<select className="w-full border rounded p-1" value={visualDraft.boxShadow} onChange={e=>updateVisualDraft({boxShadow:e.target.value})}>{Array.from(new Set([visualDraft.boxShadow,'none','0 2px 6px rgba(0,0,0,.2)','0 6px 16px rgba(0,0,0,.3)'])).map(v=><option key={v}>{v}</option>)}</select></label>
                     </div>
                   </details>
+
+                  {(() => {
+                    const effectCfg = parseEffectConfigFromElement(
+                      {
+                        animation: visualDraft.animation,
+                        transform: visualDraft.transform,
+                        filter: visualDraft.filter,
+                      },
+                      {
+                        ...(visualSelection.attributes || {}),
+                        ...(visualDraft.changedAttributes || {}),
+                      }
+                    );
+                    const applyElementEffect = (
+                      partial: Partial<ElementEffectConfig>,
+                      kind: 'motion' | 'hover' | 'transform' | 'filter' | 'reset'
+                    ) => {
+                      const nextCfg: ElementEffectConfig = { ...effectCfg, ...partial };
+                      if (partial.preset && partial.preset !== effectCfg.preset) {
+                        const meta = STUDIO_MOTION_EFFECTS.find((m) => m.id === partial.preset);
+                        if (meta) {
+                          nextCfg.loop = meta.defaultLoop;
+                          nextCfg.durationSec = meta.defaultDurationSec;
+                        }
+                      }
+                      const effectPatch = buildEffectPatchFromConfig(nextCfg);
+                      const draftPatch: Partial<VisualDraft> = {};
+                      if (kind === 'motion' || kind === 'reset') {
+                        draftPatch.animation = effectPatch.styles.animation;
+                      }
+                      if (kind === 'transform' || kind === 'reset') {
+                        draftPatch.transform = effectPatch.styles.transform;
+                      }
+                      if (kind === 'filter' || kind === 'reset') {
+                        draftPatch.filter = effectPatch.styles.filter;
+                      }
+                      if (kind === 'hover' || kind === 'reset') {
+                        draftPatch.changedAttributes = effectPatch.attributes;
+                      }
+                      updateVisualDraft(draftPatch);
+                    };
+
+                    const entranceEffects = STUDIO_MOTION_EFFECTS.filter((m) => m.category === 'entrance');
+                    const emphasisEffects = STUDIO_MOTION_EFFECTS.filter((m) => m.category === 'emphasis');
+
+                    return (
+                      <details
+                        className="border border-[var(--skypec-border)] rounded p-2.5 space-y-2.5 bg-[var(--skypec-canvas)]/50"
+                        open
+                      >
+                        <summary className="font-semibold text-[#006C99] cursor-pointer flex items-center gap-1.5 select-none">
+                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                          <span>Hiệu ứng đối tượng</span>
+                        </summary>
+
+                        <div className="space-y-1">
+                          <label className="block text-xs font-medium text-[var(--skypec-ink)]">
+                            Hiệu ứng chuyển động
+                          </label>
+                          <select
+                            aria-label="Hiệu ứng chuyển động"
+                            value={effectCfg.preset}
+                            onChange={(e) =>
+                              applyElementEffect(
+                                { preset: e.target.value as StudioMotionEffectId },
+                                'motion'
+                              )
+                            }
+                            className="w-full px-2 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] text-xs"
+                          >
+                            <option value="none">Không hiệu ứng</option>
+                            <optgroup label="Xuất hiện khi mở slide">
+                              {entranceEffects.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                            <optgroup label="Nhấn mạnh &amp; chuyển động">
+                              {emphasisEffects.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          </select>
+                        </div>
+
+                        {effectCfg.preset !== 'none' && (
+                          <div className="space-y-2 pt-0.5">
+                            <div className="grid grid-cols-2 gap-2 text-xs">
+                              <label className="block">
+                                <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                                  <span>Thời lượng</span>
+                                  <span className="tabular-nums font-medium">{effectCfg.durationSec.toFixed(1)}s</span>
+                                </span>
+                                <input
+                                  aria-label="Thời lượng hiệu ứng"
+                                  type="range"
+                                  min="0.2"
+                                  max="4.0"
+                                  step="0.1"
+                                  value={effectCfg.durationSec}
+                                  onChange={(e) =>
+                                    applyElementEffect({ durationSec: Number(e.target.value) }, 'motion')
+                                  }
+                                  className="w-full"
+                                />
+                              </label>
+                              <label className="block">
+                                <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                                  <span>Độ trễ</span>
+                                  <span className="tabular-nums font-medium">{effectCfg.delaySec.toFixed(1)}s</span>
+                                </span>
+                                <input
+                                  aria-label="Độ trễ hiệu ứng"
+                                  type="range"
+                                  min="0"
+                                  max="3.0"
+                                  step="0.1"
+                                  value={effectCfg.delaySec}
+                                  onChange={(e) =>
+                                    applyElementEffect({ delaySec: Number(e.target.value) }, 'motion')
+                                  }
+                                  className="w-full"
+                                />
+                              </label>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={effectCfg.loop}
+                                  onChange={(e) => applyElementEffect({ loop: e.target.checked }, 'motion')}
+                                />
+                                <span>Lặp lại liên tục</span>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => triggerReplayEffect()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                <Play className="w-3 h-3 shrink-0" />
+                                <span>Chạy thử</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="space-y-1 pt-1 border-t border-[var(--skypec-border)]">
+                          <label className="block text-xs font-medium text-[var(--skypec-ink)]">
+                            Hiệu ứng khi di chuột (Hover)
+                          </label>
+                          <select
+                            aria-label="Hiệu ứng di chuột"
+                            value={effectCfg.hover}
+                            onChange={(e) =>
+                              applyElementEffect(
+                                { hover: e.target.value as StudioHoverEffectId },
+                                'hover'
+                              )
+                            }
+                            className="w-full px-2 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] text-xs"
+                          >
+                            {STUDIO_HOVER_EFFECTS.map((h) => (
+                              <option key={h.id} value={h.id}>
+                                {h.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1.5 pt-1 border-t border-[var(--skypec-border)] text-xs">
+                          <label className="block">
+                            <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                              <span>Xoay góc (Rotate)</span>
+                              <span className="tabular-nums font-medium">{effectCfg.rotateDeg}°</span>
+                            </span>
+                            <input
+                              aria-label="Xoay góc"
+                              type="range"
+                              min="-180"
+                              max="180"
+                              step="1"
+                              value={effectCfg.rotateDeg}
+                              onChange={(e) =>
+                                applyElementEffect({ rotateDeg: Number(e.target.value) }, 'transform')
+                              }
+                              className="w-full"
+                            />
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="block">
+                              <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                                <span>Làm mờ</span>
+                                <span className="tabular-nums font-medium">{effectCfg.blurPx}px</span>
+                              </span>
+                              <input
+                                aria-label="Làm mờ"
+                                type="range"
+                                min="0"
+                                max="10"
+                                step="0.5"
+                                value={effectCfg.blurPx}
+                                onChange={(e) =>
+                                  applyElementEffect({ blurPx: Number(e.target.value) }, 'filter')
+                                }
+                                className="w-full"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                                <span>Độ sáng</span>
+                                <span className="tabular-nums font-medium">{effectCfg.brightnessPct}%</span>
+                              </span>
+                              <input
+                                aria-label="Độ sáng"
+                                type="range"
+                                min="50"
+                                max="150"
+                                step="5"
+                                value={effectCfg.brightnessPct}
+                                onChange={(e) =>
+                                  applyElementEffect({ brightnessPct: Number(e.target.value) }, 'filter')
+                                }
+                                className="w-full"
+                              />
+                            </label>
+                          </div>
+                        </div>
+
+                        {(effectCfg.preset !== 'none' ||
+                          effectCfg.hover !== 'none' ||
+                          effectCfg.rotateDeg !== 0 ||
+                          effectCfg.blurPx > 0 ||
+                          effectCfg.brightnessPct !== 100) && (
+                          <div className="pt-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => applyElementEffect(DEFAULT_ELEMENT_EFFECT_CONFIG, 'reset')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 text-xs text-[var(--skypec-ink-muted)] whitespace-nowrap cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3 shrink-0" />
+                              <span>Đặt lại hiệu ứng</span>
+                            </button>
+                          </div>
+                        )}
+                      </details>
+                    );
+                  })()}
                   <div className="flex flex-wrap gap-1 text-xs">
                     {[-10, -1, 1, 10].map((delta) => (
                       <React.Fragment key={delta}>

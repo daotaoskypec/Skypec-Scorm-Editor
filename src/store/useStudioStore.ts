@@ -80,6 +80,12 @@ export interface VisualDraft {
   padding: string;
   display: string;
   boxSizing: string;
+  animation: string;
+  transform: string;
+  filter: string;
+  transition: string;
+  changedAttributes: Record<string, string>;
+  attributesModified: boolean;
   buttonAction: ButtonActionConfig;
   colorModified: boolean;
   bgModified: boolean;
@@ -117,6 +123,8 @@ export function isVisualDraftDirty(draft: VisualDraft | null | undefined): boole
       draft.transformModified ||
       draft.colorModified ||
       draft.bgModified ||
+      draft.attributesModified ||
+      Object.keys(draft.changedAttributes || {}).length > 0 ||
       Object.keys(draft.changedStyles || {}).length > 0
   );
 }
@@ -221,6 +229,7 @@ interface StudioState {
   visualOriginalText: string;
   visualInteractionMode: 'select' | 'transform' | 'navigate';
   currentSlideContext: SlideContext | null;
+  replayEffectNonce: number;
 
   // Toast/Status notice
   notice: { type: 'info' | 'success' | 'error'; text: string } | null;
@@ -290,6 +299,7 @@ interface StudioState {
   setVisualInteractionMode: (mode: 'select' | 'transform' | 'navigate') => void;
   setVisualOriginalText: (text: string) => void;
   setCurrentSlideContext: (ctx: SlideContext | null) => void;
+  triggerReplayEffect: () => void;
 
   commitVisualDraft: (opts?: {
     snapshot?: VisualCommitSnapshot;
@@ -352,6 +362,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   visualOriginalText: '',
   visualInteractionMode: 'select',
   currentSlideContext: null,
+  replayEffectNonce: 0,
   notice: null,
 
   setLanguage: (language) => set({ language }),
@@ -1151,6 +1162,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           padding: visualSelection.styles.padding || '0px',
           display: visualSelection.styles.display || '',
           boxSizing: visualSelection.styles.boxSizing || '',
+          animation: visualSelection.styles.animation || 'none',
+          transform: visualSelection.styles.transform || 'none',
+          filter: visualSelection.styles.filter || 'none',
+          transition: visualSelection.styles.transition || '',
+          changedAttributes: {},
+          attributesModified: false,
           buttonAction: visualSelection.buttonAction ?? { type: 'none' },
           colorModified: false,
           bgModified: false,
@@ -1173,6 +1190,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         'lineHeight', 'borderColor', 'borderWidth', 'borderStyle', 'boxShadow', 'textAlign',
         'fontWeight', 'fontStyle', 'textDecoration', 'position', 'left', 'top', 'right', 'bottom',
         'width', 'height', 'zIndex', 'borderRadius', 'padding', 'display', 'boxSizing',
+        'animation', 'transform', 'filter', 'transition',
       ]);
       const lengthKeys = new Set([
         'left', 'top', 'right', 'bottom', 'width', 'height',
@@ -1186,11 +1204,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             lengthKeys.has(k) && /^-?\d+(?:\.\d+)?$/.test(trimmed) ? `${trimmed}px` : v;
         }
       }
+      const nextChangedAttrs: Record<string, string> = patch.changedAttributes
+        ? { ...s.visualDraft.changedAttributes, ...patch.changedAttributes }
+        : { ...s.visualDraft.changedAttributes };
+      const hasAttrPatch = Boolean(patch.changedAttributes && Object.keys(patch.changedAttributes).length > 0);
       const patchKeys = Object.keys(patch).sort().join(',');
       const sig = `${s.visualSelection?.selector || ''}:${patchKeys}`;
       const now = Date.now();
-      const isTextOrColor = patchKeys === 'textContent' || patchKeys.includes('color') || patchKeys.includes('backgroundColor');
-      const shouldPush = !isTextOrColor || now - lastVisualPushAt > 550 || lastVisualPushSig !== sig;
+      const isContinuousControl =
+        patchKeys === 'textContent' ||
+        patchKeys.includes('color') ||
+        patchKeys.includes('backgroundColor') ||
+        patchKeys.includes('opacity') ||
+        patchKeys.includes('transform') ||
+        patchKeys.includes('filter');
+      const shouldPush = !isContinuousControl || now - lastVisualPushAt > 550 || lastVisualPushSig !== sig;
       lastVisualPushAt = now;
       lastVisualPushSig = sig;
       return {
@@ -1207,6 +1235,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ...s.visualDraft,
           ...patch,
           textModified: s.visualDraft.textModified || Object.prototype.hasOwnProperty.call(patch, 'textContent'),
+          attributesModified: s.visualDraft.attributesModified || hasAttrPatch,
+          changedAttributes: nextChangedAttrs,
           changedStyles: nextChanged,
         },
       };
@@ -1238,6 +1268,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   setVisualOriginalText: (visualOriginalText) => set({ visualOriginalText }),
+  triggerReplayEffect: () => set((s) => ({ replayEffectNonce: s.replayEffectNonce + 1 })),
 
   setCurrentSlideContext: (currentSlideContext) => {
     const s = get();
@@ -1305,6 +1336,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
               textContent: snap.draft.textModified ? snap.draft.textContent : undefined,
               ...(snap.draft.actionModified ? { buttonAction: snap.draft.buttonAction } : {}),
               styles: { ...snap.draft.changedStyles },
+              ...(Object.keys(snap.draft.changedAttributes || {}).length > 0
+                ? { attributes: { ...snap.draft.changedAttributes } }
+                : {}),
             },
           }),
         });
@@ -1345,6 +1379,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
                   visualDraft: {
                     ...curr.visualDraft,
                     changedStyles: {},
+                    changedAttributes: {},
+                    attributesModified: false,
                     textModified: false,
                     colorModified: false,
                     bgModified: false,

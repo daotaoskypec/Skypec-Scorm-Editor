@@ -37,6 +37,7 @@ import {
   applyTextEditsToHtml,
   applyVisualPatchToHtml,
 } from './src/core/editor/contentExtractor.ts';
+import { injectEffectsStyleIntoHtml } from './src/core/editor/elementEffects.ts';
 import {
   appendSlideInsertion,
   buildStudioOverridesRuntimeJs,
@@ -1606,15 +1607,30 @@ async function startServer() {
             }
           }
         }
+        const cleanAttrs: Record<string, string> = {};
+        if (patch.attributes) {
+          for (const [ak, av] of Object.entries(patch.attributes)) {
+            if (/^on/i.test(ak)) continue;
+            if (typeof av === 'string') {
+              cleanAttrs[ak] = av;
+            }
+          }
+        }
         const cleanButtonAction = patch.buttonAction ? sanitizeButtonAction(patch.buttonAction) : undefined;
         const needTextOverride =
           typeof patch.textContent === 'string' &&
           (dynamicDataUpdatedFiles.length === 0 || patch.selector.startsWith('[data-studio-insert-id='));
-        if (Object.keys(cleanStyles).length > 0 || needTextOverride || cleanButtonAction) {
+        if (
+          Object.keys(cleanStyles).length > 0 ||
+          Object.keys(cleanAttrs).length > 0 ||
+          needTextOverride ||
+          cleanButtonAction
+        ) {
           upsertSlideTransform(store, effectiveSlideKey, patch.selector, {
             ...(needTextOverride ? { textContent: patch.textContent } : {}),
             ...(cleanButtonAction ? { buttonAction: cleanButtonAction } : {}),
             styles: cleanStyles,
+            ...(Object.keys(cleanAttrs).length > 0 ? { attributes: cleanAttrs } : {}),
           });
           appliedOverride = true;
         }
@@ -2671,6 +2687,7 @@ async function startServer() {
   var lastHighlight = null;
   var selectedEl = null;
   var selectedOrigInlineMap = {};
+  var selectedOrigAttrMap = {};
   var overlayEl = null;
   var dragBarEl = null;
   var dragState = null;
@@ -2961,6 +2978,7 @@ async function startServer() {
     }
     selectedEl = el;
     selectedOrigInlineMap = {};
+    selectedOrigAttrMap = {};
     clearHoverOutline();
     syncOverlayPosition();
     var cs = window.getComputedStyle(el);
@@ -3017,7 +3035,11 @@ async function startServer() {
           position: el.style.position || cs.position,
           zIndex: el.style.zIndex || cs.zIndex,
           display: el.style.display || cs.display,
-          boxSizing: el.style.boxSizing || cs.boxSizing
+          boxSizing: el.style.boxSizing || cs.boxSizing,
+          animation: el.style.animation || cs.animation || "none",
+          transform: el.style.transform || (cs.transform && cs.transform !== "none" ? cs.transform : "none"),
+          filter: el.style.filter || cs.filter || "none",
+          transition: el.style.transition || ""
         },
         attributes: attrs,
         buttonAction: parsedAction,
@@ -3141,6 +3163,17 @@ async function startServer() {
     }
     if (ev.data.type === "SCORM_VISUAL_SYNC_OVERLAY") {
       syncOverlayPosition();
+      return;
+    }
+    if (ev.data.type === "SCORM_VISUAL_REPLAY_EFFECT" && selectedEl) {
+      var curAnim = selectedEl.style.animation || "";
+      if (curAnim && curAnim !== "none") {
+        selectedEl.style.animation = "none";
+        void selectedEl.offsetWidth;
+        selectedEl.style.animation = curAnim;
+        setTimeout(syncOverlayPosition, 60);
+        setTimeout(syncOverlayPosition, 450);
+      }
       return;
     }
     if (ev.data.type === "SCORM_VISUAL_TEST_BUTTON") {
@@ -3357,7 +3390,18 @@ async function startServer() {
     var p = ev.data.payload || {};
     if (dragState || p.selector !== buildDomSelectorSafe(selectedEl)) return;
     var revertKeys = Array.isArray(p.revertStyleKeys) ? p.revertStyleKeys : [];
-    if (typeof p.textContent !== "string" && !p.buttonAction && !Object.keys(p.styles || {}).length && revertKeys.length === 0) return;
+    var revertAttrKeys = Array.isArray(p.revertAttrKeys) ? p.revertAttrKeys : [];
+    var attrKeysCount = p.attributes && typeof p.attributes === "object" ? Object.keys(p.attributes).length : 0;
+    if (
+      typeof p.textContent !== "string" &&
+      !p.buttonAction &&
+      !Object.keys(p.styles || {}).length &&
+      revertKeys.length === 0 &&
+      attrKeysCount === 0 &&
+      revertAttrKeys.length === 0
+    ) {
+      return;
+    }
     if (typeof p.textContent === "string" && !hasBlockChildren(selectedEl)) {
       selectedEl.textContent = p.textContent;
     }
@@ -3366,6 +3410,29 @@ async function startServer() {
         selectedEl.removeAttribute("data-studio-action");
       } else {
         try { selectedEl.setAttribute("data-studio-action", JSON.stringify(p.buttonAction)); } catch (e) {}
+      }
+    }
+    for (var rak = 0; rak < revertAttrKeys.length; rak++) {
+      var rAttr = revertAttrKeys[rak];
+      if (Object.prototype.hasOwnProperty.call(selectedOrigAttrMap, rAttr)) {
+        if (selectedOrigAttrMap[rAttr] === null) selectedEl.removeAttribute(rAttr);
+        else selectedEl.setAttribute(rAttr, selectedOrigAttrMap[rAttr]);
+      } else {
+        selectedEl.removeAttribute(rAttr);
+      }
+    }
+    if (p.attributes && typeof p.attributes === "object") {
+      for (var ak in p.attributes) {
+        if (!Object.prototype.hasOwnProperty.call(p.attributes, ak)) continue;
+        if (/^on/i.test(ak)) continue;
+        if (!Object.prototype.hasOwnProperty.call(selectedOrigAttrMap, ak)) {
+          selectedOrigAttrMap[ak] = selectedEl.getAttribute(ak);
+        }
+        if (p.attributes[ak] === "" || p.attributes[ak] === null || p.attributes[ak] === undefined) {
+          selectedEl.removeAttribute(ak);
+        } else {
+          selectedEl.setAttribute(ak, String(p.attributes[ak]));
+        }
       }
     }
     for (var rki = 0; rki < revertKeys.length; rki++) {
@@ -3377,11 +3444,13 @@ async function startServer() {
       }
     }
     var st = p.styles || {};
+    var prevAnim = selectedEl.style.animation || "";
     var previewKeys = [
       "color", "backgroundColor", "fontSize", "opacity", "letterSpacing", "lineHeight",
       "borderColor", "borderWidth", "borderStyle", "boxShadow", "fontFamily", "textAlign",
       "fontWeight", "fontStyle", "textDecoration", "position", "left", "top", "right",
-      "bottom", "width", "height", "zIndex", "borderRadius", "padding", "display", "boxSizing"
+      "bottom", "width", "height", "zIndex", "borderRadius", "padding", "display", "boxSizing",
+      "animation", "transform", "filter", "transition"
     ];
     for (var pki = 0; pki < previewKeys.length; pki++) {
       var pk = previewKeys[pki];
@@ -3389,7 +3458,13 @@ async function startServer() {
         if (selectedOrigInlineMap[pk] === undefined) {
           selectedOrigInlineMap[pk] = selectedEl.style[pk] || "";
         }
-        selectedEl.style[pk] = st[pk];
+        if (pk === "animation" && st[pk] !== "none" && st[pk] !== prevAnim) {
+          selectedEl.style.animation = "none";
+          void selectedEl.offsetWidth;
+          selectedEl.style.animation = st[pk];
+        } else {
+          selectedEl.style[pk] = st[pk];
+        }
       }
     }
     var pvInfo = detectCurrentSlideInfo();
@@ -3402,6 +3477,7 @@ async function startServer() {
   }
 })();
 </script>`;
+        html = injectEffectsStyleIntoHtml(html, true);
         html = html.includes('</body>') ? html.replace('</body>', `${bridgeScript}\n</body>`) : `${html}\n${bridgeScript}`;
         res.type('text/html; charset=utf-8').send(html);
         return;

@@ -2,6 +2,7 @@ import * as cheerio from 'cheerio';
 import path from 'node:path';
 import type { ButtonActionConfig, TextSegment, VisualElementSelection } from '../../shared/types.ts';
 import { sanitizeButtonAction } from './slideOverrides.ts';
+import { injectEffectsStyleIntoHtml } from './elementEffects.ts';
 
 const PLACEHOLDER_REGEX = /(\{\{[^}]+\}\}|\$\{[^}]+\}|%[sd]|\[[A-Z0-9_]+\])/g;
 
@@ -842,13 +843,18 @@ export function applyVisualPatchToHtml(
 
   if (patch.attributes) {
     for (const [k, v] of Object.entries(patch.attributes)) {
+      if (/^on/i.test(k)) continue;
       if (k === 'href' || k === 'src') {
         const lower = v.trim().toLowerCase();
         if (lower.startsWith('javascript:') || lower.startsWith('data:text/html')) {
           continue; // Security block unsafe URI scheme
         }
       }
-      $target.attr(k, v);
+      if (v === '') {
+        $target.removeAttr(k);
+      } else {
+        $target.attr(k, v);
+      }
       mutated = true;
     }
   }
@@ -867,7 +873,7 @@ export function applyVisualPatchToHtml(
     return { updatedHtml: htmlContent, applied: false };
   }
 
-  return { updatedHtml: $.html(), applied: true };
+  return { updatedHtml: injectEffectsStyleIntoHtml($.html(), false), applied: true };
 }
 
 function replaceMatchingJsonStrings(

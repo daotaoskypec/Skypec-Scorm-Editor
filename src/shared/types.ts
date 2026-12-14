@@ -366,6 +366,10 @@ export interface VisualElementSelection {
     zIndex?: string;
     display?: string;
     boxSizing?: string;
+    animation?: string;
+    transform?: string;
+    filter?: string;
+    transition?: string;
   };
   canMoveUp?: boolean;
   canMoveDown?: boolean;

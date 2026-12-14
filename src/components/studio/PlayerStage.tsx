@@ -70,6 +70,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     visualOriginalText,
     visualInteractionMode,
     currentSlideContext,
+    replayEffectNonce,
     setVisualSelection,
     updateVisualDraft,
     setVisualInteractionMode,
@@ -96,6 +97,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
   const prevPreviewRef = useRef<{
     selector?: string;
     changedStyles: Record<string, string>;
+    changedAttributes: Record<string, string>;
     textModified: boolean;
     actionModified: boolean;
   } | null>(null);
@@ -342,7 +344,13 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     );
   }, [visualMode, visualInteractionMode]);
 
-  // Live preview visual formatting/text/transform/buttonAction edits inside the Visual Editor iframe
+  // Replay active element CSS animation on demand
+  useEffect(() => {
+    if (!visualMode || replayEffectNonce <= 0 || !iframeRef.current?.contentWindow) return;
+    iframeRef.current.contentWindow.postMessage({ type: 'SCORM_VISUAL_REPLAY_EFFECT' }, '*');
+  }, [visualMode, replayEffectNonce]);
+
+  // Live preview visual formatting/text/transform/buttonAction/effects edits inside the Visual Editor iframe
   useEffect(() => {
     if (!visualMode || !visualDraft || !visualSelection || !iframeRef.current?.contentWindow) {
       prevPreviewRef.current = null;
@@ -358,6 +366,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
       prevPreviewRef.current = {
         selector: visualSelection.selector,
         changedStyles: {},
+        changedAttributes: {},
         textModified: false,
         actionModified: false,
       };
@@ -369,12 +378,16 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     const prevKeys = sameSelector && prev ? Object.keys(prev.changedStyles) : [];
     const currKeys = new Set(Object.keys(visualDraft.changedStyles));
     const revertStyleKeys = prevKeys.filter((k) => !currKeys.has(k));
+    const prevAttrKeys = sameSelector && prev ? Object.keys(prev.changedAttributes) : [];
+    const currAttrKeys = new Set(Object.keys(visualDraft.changedAttributes || {}));
+    const revertAttrKeys = prevAttrKeys.filter((k) => !currAttrKeys.has(k));
     const revertedText = Boolean(sameSelector && prev && prev.textModified && !visualDraft.textModified);
     const revertedAction = Boolean(sameSelector && prev && prev.actionModified && !visualDraft.actionModified);
 
     prevPreviewRef.current = {
       selector: visualSelection.selector,
       changedStyles: { ...visualDraft.changedStyles },
+      changedAttributes: { ...(visualDraft.changedAttributes || {}) },
       textModified: visualDraft.textModified,
       actionModified: visualDraft.actionModified,
     };
@@ -394,7 +407,9 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
       nextTextContent === undefined &&
       nextButtonAction === undefined &&
       Object.keys(visualDraft.changedStyles).length === 0 &&
-      revertStyleKeys.length === 0
+      Object.keys(visualDraft.changedAttributes || {}).length === 0 &&
+      revertStyleKeys.length === 0 &&
+      revertAttrKeys.length === 0
     ) {
       return;
     }
@@ -407,7 +422,11 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
           textContent: nextTextContent,
           ...(nextButtonAction ? { buttonAction: nextButtonAction } : {}),
           styles: { ...visualDraft.changedStyles },
+          ...(Object.keys(visualDraft.changedAttributes || {}).length > 0
+            ? { attributes: { ...visualDraft.changedAttributes } }
+            : {}),
           ...(revertStyleKeys.length > 0 ? { revertStyleKeys } : {}),
+          ...(revertAttrKeys.length > 0 ? { revertAttrKeys } : {}),
         },
       },
       '*'
