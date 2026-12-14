@@ -15,7 +15,6 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import { StudioDatabase } from './src/database/db.ts';
 import {
@@ -49,8 +48,8 @@ import {
   parseSlideOverrides,
   recordSlideMoveOrder,
   sanitizeButtonAction,
-  SlideInsertionItem,
-  SlideOverridesStore,
+  type SlideInsertionItem,
+  type SlideOverridesStore,
   upsertSlideTransform,
 } from './src/core/editor/slideOverrides.ts';
 import {
@@ -64,7 +63,7 @@ import {
   convertManifestToTarget,
 } from './src/core/converter/scormConverter.ts';
 import { ensureSeedFixtures } from './src/fixtures/fixtureGenerator.ts';
-import { ParsedManifest, QuizItem, RuntimeLogEntry } from './src/shared/types.ts';
+import type { ParsedManifest, QuizItem, RuntimeLogEntry } from './src/shared/types.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -150,6 +149,111 @@ function decodeMulterFilename(rawName: string): string {
     // Keep original
   }
   return rawName;
+}
+
+const UPLOAD_SESSIONS_DIR = path.join(TMP_UPLOADS_DIR, 'sessions');
+
+interface ChunkUploadSessionMeta {
+  uploadId: string;
+  fileName: string;
+  totalSize: number;
+  totalChunks: number;
+  chunkSize: number;
+  createdAt: string;
+}
+
+function getUploadSessionDir(uploadId: string): string {
+  if (!/^[a-f0-9-]{8,64}$/i.test(uploadId)) {
+    throw new Error('Mã phiên tải lên không hợp lệ.');
+  }
+  return path.join(UPLOAD_SESSIONS_DIR, uploadId);
+}
+
+function removeUploadSession(uploadId: string) {
+  try {
+    const dir = getUploadSessionDir(uploadId);
+    if (fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  } catch {
+    // Ignore cleanup failures
+  }
+}
+
+function assembleChunkedUpload(uploadId: string): {
+  filePath: string;
+  size: number;
+  originalFileName: string;
+  cleanup: () => void;
+} {
+  const sessionDir = getUploadSessionDir(uploadId);
+  const metaPath = path.join(sessionDir, 'meta.json');
+  if (!fs.existsSync(metaPath)) {
+    throw new Error('Phiên tải tệp theo phần đã hết hạn hoặc không tồn tại.');
+  }
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ChunkUploadSessionMeta;
+  const assembledPath = path.join(sessionDir, 'assembled.bin');
+  const outFd = fs.openSync(assembledPath, 'w');
+  const copyBuf = Buffer.allocUnsafe(256 * 1024);
+  let totalWritten = 0;
+
+  try {
+    for (let i = 0; i < meta.totalChunks; i += 1) {
+      const chunkPath = path.join(sessionDir, `chunk-${String(i).padStart(6, '0')}`);
+      if (!fs.existsSync(chunkPath)) {
+        throw new Error(`Thiếu phần dữ liệu số ${i + 1}/${meta.totalChunks}. Vui lòng tải lại tệp.`);
+      }
+      const inFd = fs.openSync(chunkPath, 'r');
+      try {
+        while (true) {
+          const bytesRead = fs.readSync(inFd, copyBuf, 0, copyBuf.length, null);
+          if (bytesRead <= 0) break;
+          totalWritten += bytesRead;
+          if (totalWritten > MAX_UPLOAD_BYTES) {
+            throw new Error('Dung lượng tệp vượt quá giới hạn tối đa 2 GB.');
+          }
+          fs.writeSync(outFd, copyBuf, 0, bytesRead);
+        }
+      } finally {
+        fs.closeSync(inFd);
+      }
+    }
+  } catch (err) {
+    fs.closeSync(outFd);
+    removeUploadSession(uploadId);
+    throw err;
+  }
+  fs.closeSync(outFd);
+
+  assertUploadFitsQuota(totalWritten);
+  return {
+    filePath: assembledPath,
+    size: totalWritten,
+    originalFileName: meta.fileName || 'upload.bin',
+    cleanup: () => removeUploadSession(uploadId),
+  };
+}
+
+function resolveRequestUploadFile(req: express.Request): {
+  filePath: string;
+  size: number;
+  originalFileName: string;
+  cleanup: () => void;
+} | null {
+  if (req.file) {
+    const tmpPath = req.file.path;
+    return {
+      filePath: tmpPath,
+      size: req.file.size,
+      originalFileName: decodeMulterFilename(req.file.originalname || 'file.bin'),
+      cleanup: () => safeUnlinkTemp(tmpPath),
+    };
+  }
+  const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
+  if (uploadId) {
+    return assembleChunkedUpload(uploadId);
+  }
+  return null;
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -367,15 +471,90 @@ async function startServer() {
     }
   });
 
-  app.post('/api/projects/import-zip', upload.single('file'), async (req, res) => {
+  app.post('/api/uploads/init', (req, res) => {
     try {
+      const { fileName, totalSize, totalChunks, chunkSize } = (req.body || {}) as {
+        fileName?: string;
+        totalSize?: number;
+        totalChunks?: number;
+        chunkSize?: number;
+      };
+      const sizeNum = Number(totalSize);
+      const chunksNum = Number(totalChunks);
+      if (!Number.isFinite(sizeNum) || sizeNum <= 0) {
+        return res.status(400).json({ error: 'Kích thước tệp tải lên không hợp lệ.' });
+      }
+      if (sizeNum > MAX_UPLOAD_BYTES) {
+        return res.status(400).json({ error: 'Dung lượng tệp vượt quá giới hạn tối đa 2 GB.' });
+      }
+      if (!Number.isInteger(chunksNum) || chunksNum <= 0 || chunksNum > 4096) {
+        return res.status(400).json({ error: 'Số lượng phân đoạn tải lên không hợp lệ.' });
+      }
+      assertUploadFitsQuota(sizeNum);
+
+      const uploadId = crypto.randomUUID();
+      const sessionDir = getUploadSessionDir(uploadId);
+      fs.mkdirSync(sessionDir, { recursive: true });
+      const meta: ChunkUploadSessionMeta = {
+        uploadId,
+        fileName: path.basename(String(fileName || 'upload.bin')),
+        totalSize: sizeNum,
+        totalChunks: chunksNum,
+        chunkSize: Number(chunkSize) || 8 * 1024 * 1024,
+        createdAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(path.join(sessionDir, 'meta.json'), JSON.stringify(meta), 'utf8');
+      res.json({ uploadId, chunkSize: meta.chunkSize });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+
+  app.post('/api/uploads/:uploadId/chunk', upload.single('chunk'), (req, res) => {
+    try {
+      const sessionDir = getUploadSessionDir(req.params.uploadId);
+      const metaPath = path.join(sessionDir, 'meta.json');
+      if (!fs.existsSync(metaPath)) {
+        return res.status(404).json({ error: 'Không tìm thấy phiên tải lên.' });
+      }
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ChunkUploadSessionMeta;
+      const chunkIdx = Number(req.query.index ?? req.body?.index);
+      if (!Number.isInteger(chunkIdx) || chunkIdx < 0 || chunkIdx >= meta.totalChunks) {
+        return res.status(400).json({ error: 'Chỉ số phần dữ liệu không hợp lệ.' });
+      }
       if (!req.file) {
+        return res.status(400).json({ error: 'Thiếu dữ liệu phân đoạn tải lên.' });
+      }
+      const chunkTarget = path.join(sessionDir, `chunk-${String(chunkIdx).padStart(6, '0')}`);
+      try {
+        fs.renameSync(req.file.path, chunkTarget);
+      } catch {
+        fs.copyFileSync(req.file.path, chunkTarget);
+        safeUnlinkTemp(req.file.path);
+      }
+      res.json({ ok: true, index: chunkIdx, receivedBytes: req.file.size });
+    } catch (e) {
+      safeUnlinkTemp(req.file?.path);
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+
+  app.delete('/api/uploads/:uploadId', (req, res) => {
+    removeUploadSession(req.params.uploadId);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/projects/import-zip', upload.single('file'), async (req, res) => {
+    let uploaded: ReturnType<typeof resolveRequestUploadFile> = null;
+    try {
+      uploaded = resolveRequestUploadFile(req);
+      if (!uploaded) {
         res.status(400).json({ error: 'Vui lòng chọn tệp .zip SCORM để nhập.' });
         return;
       }
-      assertUploadFitsQuota(req.file.size);
-      const originalFileName = decodeMulterFilename(req.file.originalname || 'package.zip');
-      const zipBuffer = await fs.promises.readFile(req.file.path);
+      assertUploadFitsQuota(uploaded.size);
+      const originalFileName = uploaded.originalFileName || 'package.zip';
+      const zipBuffer = await fs.promises.readFile(uploaded.filePath);
       const result = await importScormZipBuffer({
         db,
         workspacesRoot: WORKSPACES_ROOT,
@@ -388,6 +567,7 @@ async function startServer() {
       console.error('[import-zip error]', e);
       res.status(400).json({ error: (e as Error).message });
     } finally {
+      uploaded?.cleanup();
       safeUnlinkTemp(req.file?.path);
     }
   });
@@ -755,17 +935,19 @@ async function startServer() {
   });
 
   app.post('/api/projects/:id/files/upload', upload.single('file'), (req, res) => {
-    const proj = db.getProjectRow(req.params.id);
-    if (!proj) {
-      safeUnlinkTemp(req.file?.path);
-      return res.status(404).json({ error: 'Không tìm thấy dự án.' });
-    }
-    if (!req.file) {
-      return res.status(400).json({ error: 'Vui lòng chọn tệp cần tải lên.' });
-    }
+    let uploaded: ReturnType<typeof resolveRequestUploadFile> = null;
     try {
-      assertUploadFitsQuota(req.file.size);
-      const originalName = decodeMulterFilename(req.file.originalname || 'file.bin')
+      const proj = db.getProjectRow(req.params.id);
+      if (!proj) {
+        if (typeof req.body?.uploadId === 'string') removeUploadSession(req.body.uploadId);
+        return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+      }
+      uploaded = resolveRequestUploadFile(req);
+      if (!uploaded) {
+        return res.status(400).json({ error: 'Vui lòng chọn tệp cần tải lên.' });
+      }
+      assertUploadFitsQuota(uploaded.size);
+      const originalName = (uploaded.originalFileName || 'file.bin')
         .replace(/\\/g, '/')
         .split('/')
         .pop() || 'file.bin';
@@ -773,7 +955,7 @@ async function startServer() {
       const relPath = targetDir ? `${targetDir}/${originalName}` : originalName;
       const dest = resolveConfinedPath(proj.workspacePath, relPath);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.copyFileSync(req.file.path, dest);
+      fs.copyFileSync(uploaded.filePath, dest);
       registerFilesInManifest(proj, [relPath]);
       indexWorkspaceToDb({
         db,
@@ -787,6 +969,7 @@ async function startServer() {
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
     } finally {
+      uploaded?.cleanup();
       safeUnlinkTemp(req.file?.path);
     }
   });
@@ -821,21 +1004,22 @@ async function startServer() {
   });
 
   app.post('/api/projects/:id/media/replace', upload.single('file'), (req, res) => {
-    const proj = db.getProjectRow(req.params.id);
-    if (!proj) {
-      safeUnlinkTemp(req.file?.path);
-      return res.status(404).json({ error: 'Project not found' });
-    }
-    const targetRelPath = String(req.body.relPath ?? '');
-    if (!req.file || !targetRelPath) {
-      safeUnlinkTemp(req.file?.path);
-      return res.status(400).json({ error: 'File and target relPath are required' });
-    }
+    let uploaded: ReturnType<typeof resolveRequestUploadFile> = null;
     try {
-      assertUploadFitsQuota(req.file.size);
+      const proj = db.getProjectRow(req.params.id);
+      if (!proj) {
+        if (typeof req.body?.uploadId === 'string') removeUploadSession(req.body.uploadId);
+        return res.status(404).json({ error: 'Project not found' });
+      }
+      const targetRelPath = String(req.body.relPath ?? '');
+      uploaded = resolveRequestUploadFile(req);
+      if (!uploaded || !targetRelPath) {
+        return res.status(400).json({ error: 'File and target relPath are required' });
+      }
+      assertUploadFitsQuota(uploaded.size);
       const target = resolveConfinedPath(proj.workspacePath, targetRelPath);
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.copyFileSync(req.file.path, target);
+      fs.copyFileSync(uploaded.filePath, target);
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -848,6 +1032,7 @@ async function startServer() {
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
     } finally {
+      uploaded?.cleanup();
       safeUnlinkTemp(req.file?.path);
     }
   });
@@ -1397,18 +1582,20 @@ async function startServer() {
   });
 
   app.post('/api/projects/:id/slide-media/upload', upload.single('file'), (req, res) => {
-    const proj = db.getProjectRow(req.params.id);
-    if (!proj) {
-      safeUnlinkTemp(req.file?.path);
-      return res.status(404).json({ error: 'Project not found' });
-    }
-    if (!req.file) {
-      return res.status(400).json({ error: 'Vui lòng chọn tệp media (Ảnh, Audio hoặc Video).' });
-    }
+    let uploaded: ReturnType<typeof resolveRequestUploadFile> = null;
     try {
-      assertUploadFitsQuota(req.file.size);
+      const proj = db.getProjectRow(req.params.id);
+      if (!proj) {
+        if (typeof req.body?.uploadId === 'string') removeUploadSession(req.body.uploadId);
+        return res.status(404).json({ error: 'Project not found' });
+      }
+      uploaded = resolveRequestUploadFile(req);
+      if (!uploaded) {
+        return res.status(400).json({ error: 'Vui lòng chọn tệp media (Ảnh, Audio hoặc Video).' });
+      }
+      assertUploadFitsQuota(uploaded.size);
       const mode = String(req.body.mode || 'insert') as 'replace' | 'insert';
-      const originalName = decodeMulterFilename(req.file.originalname || 'media.bin');
+      const originalName = uploaded.originalFileName || 'media.bin';
       const ext = path.extname(originalName).toLowerCase();
       if (!ALLOWED_SLIDE_MEDIA_EXTS.has(ext)) {
         return res.status(400).json({
@@ -1423,7 +1610,7 @@ async function startServer() {
         }
         const target = resolveConfinedPath(proj.workspacePath, targetRelPath);
         fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.copyFileSync(req.file.path, target);
+        fs.copyFileSync(uploaded.filePath, target);
         indexWorkspaceToDb({
           db,
           projectId: proj.id,
@@ -1447,7 +1634,7 @@ async function startServer() {
       const newRelPath = prefixManifestDir(manifestDir, `assets/studio/${safeFileName}`);
       const absTarget = resolveConfinedPath(proj.workspacePath, newRelPath);
       fs.mkdirSync(path.dirname(absTarget), { recursive: true });
-      fs.copyFileSync(req.file.path, absTarget);
+      fs.copyFileSync(uploaded.filePath, absTarget);
 
       const filePath = String(req.body.filePath || prefixManifestDir(manifestDir, 'index.html')).split('?')[0];
       const slideKey = String(req.body.slideKey || `page:${filePath}`);
@@ -1544,6 +1731,7 @@ async function startServer() {
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
     } finally {
+      uploaded?.cleanup();
       safeUnlinkTemp(req.file?.path);
     }
   });
@@ -3019,7 +3207,17 @@ async function startServer() {
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  app.all('/api/*', (req, res) => {
+    res.status(404).json({ error: `Không tìm thấy API: ${req.method} ${req.originalUrl}` });
+  });
+
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    Boolean(process.env.K_SERVICE) ||
+    process.env.npm_lifecycle_event === 'start';
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -3033,7 +3231,7 @@ async function startServer() {
     });
   }
 
-  app.use((err: Error, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  app.use((err: Error & { type?: string; status?: number }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (err instanceof multer.MulterError) {
       const msg =
         err.code === 'LIMIT_FILE_SIZE'
@@ -3044,7 +3242,14 @@ async function startServer() {
     }
     if (err) {
       console.error('[express error]', err);
-      res.status(500).json({ error: err.message });
+      const status = typeof err.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+      const msg =
+        err.type === 'entity.too.large'
+          ? 'Dữ liệu gửi lên vượt quá giới hạn JSON (25 MB).'
+          : err.type === 'entity.parse.failed'
+          ? 'Dữ liệu JSON gửi lên không hợp lệ.'
+          : err.message;
+      res.status(status).json({ error: msg });
       return;
     }
     next();

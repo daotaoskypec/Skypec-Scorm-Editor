@@ -2,8 +2,9 @@ import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Plus, RefreshCw, Save, Trash2, AlertTriangle } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore.ts';
 import { t } from '../../shared/locales.ts';
-import { ParsedManifest } from '../../shared/types.ts';
+import type { ParsedManifest } from '../../shared/types.ts';
 import { parseImsManifest, serializeUpdatedManifest } from '../../core/manifest/manifestParser.ts';
+import { fetchJson } from '../../shared/apiClient.ts';
 
 function cloneManifest(m: ParsedManifest): ParsedManifest {
   return JSON.parse(JSON.stringify(m));
@@ -80,9 +81,11 @@ export const ManifestEditor: React.FC = () => {
   const handleSyncFiles = async () => {
     setSyncing(true);
     try {
-      const res = await fetch(`/api/projects/${proj.id}/manifest/sync-files`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không thể đồng bộ tệp vào Manifest');
+      const data = await fetchJson<{ payload: NonNullable<typeof activeProject> }>(
+        `/api/projects/${proj.id}/manifest/sync-files`,
+        { method: 'POST' },
+        'Không thể đồng bộ tệp vào Manifest'
+      );
       setActiveProjectPayload(data.payload);
       clearManifestDraft();
       reloadPlayer();

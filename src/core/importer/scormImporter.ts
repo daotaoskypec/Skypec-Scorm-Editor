@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
-import {
+import type {
   MediaAsset,
   ParsedManifest,
   ProjectFileEntry,
@@ -19,7 +19,7 @@ import {
 } from '../editor/contentExtractor.ts';
 import { flattenScos, parseImsManifest, resolveWorkspaceLaunches } from '../manifest/manifestParser.ts';
 import { extractQuizItemsFromFile } from '../quiz/quizEngine.ts';
-import { resolveConfinedPath, validateZipEntries, ZipEntryMeta } from '../security/zipSecurity.ts';
+import { resolveConfinedPath, validateZipEntries, type ZipEntryMeta } from '../security/zipSecurity.ts';
 import { runScormValidation } from '../validator/scormValidator.ts';
 import { detectAuthoringVendor } from './vendorDetector.ts';
 

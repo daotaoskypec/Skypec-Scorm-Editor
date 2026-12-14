@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore.ts';
 import { t } from '../../shared/locales.ts';
+import { fetchJson } from '../../shared/apiClient.ts';
 
 export const GuideModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
   if (!open) return null;
@@ -109,13 +110,15 @@ export const CreateHtml5Modal: React.FC<{
     setSubmitting(true);
     setErr('');
     try {
-      const res = await fetch('/api/projects/create-html5-scorm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, version }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Tạo gói thất bại');
+      const data = await fetchJson<{ project: { id: string } }>(
+        '/api/projects/create-html5-scorm',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title, version }),
+        },
+        'Tạo gói thất bại'
+      );
       onCreated(data.project.id);
       onClose();
     } catch (e) {

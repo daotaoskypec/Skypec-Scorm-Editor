@@ -1,4 +1,4 @@
-import { AppLanguage } from './types.ts';
+import type { AppLanguage } from './types.ts';
 
 export const LOCALES: Record<AppLanguage, Record<string, string>> = {
   vi: {

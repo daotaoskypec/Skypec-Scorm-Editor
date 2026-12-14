@@ -33,6 +33,7 @@ import { Scorm12Engine } from '../../core/runtime/scorm12/Scorm12Engine.ts';
 import { Scorm2004Engine } from '../../core/runtime/scorm2004/Scorm2004Engine.ts';
 import { SequencingEngine } from '../../core/sequencing/SequencingEngine.ts';
 import { flattenScos } from '../../core/manifest/manifestParser.ts';
+import { fetchJson, parseJsonResponse, uploadFileSmart } from '../../shared/apiClient.ts';
 
 export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> = ({
   visualMode = false,
@@ -123,7 +124,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
           )}&scoId=${encodeURIComponent(currentSco.identifier)}`
         );
         if (res.ok) {
-          const data = await res.json();
+          const data = await parseJsonResponse<{ values?: Record<string, string> }>(res);
           initialValues = data.values ?? {};
         }
       } catch {
@@ -478,8 +479,15 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
           },
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.applied) {
+      const data = await parseJsonResponse<{
+        applied?: boolean;
+        reason?: string;
+        error?: string;
+        payload?: NonNullable<typeof activeProject>;
+        sourceType?: string;
+        insertedItem?: unknown;
+      }>(res);
+      if (!res.ok || !data.applied || !data.payload) {
         throw new Error(data.reason || data.error || 'Không chèn được phần tử lên slide.');
       }
       setActiveProjectPayload(data.payload);
@@ -519,22 +527,24 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
       if (visualInteractionMode === 'navigate') {
         setVisualInteractionMode('select');
       }
-      const form = new FormData();
-      form.append('mode', 'insert');
-      form.append('kind', kind);
-      form.append('filePath', targetHtmlFile);
-      if (currentSlideContext?.slideKey) form.append('slideKey', currentSlideContext.slideKey);
-      if (currentSlideContext?.containerSelector) form.append('containerSelector', currentSlideContext.containerSelector);
-      if (anchorSelector) form.append('afterSelector', anchorSelector);
-      form.append('label', file.name);
-      form.append('file', file);
+      const fields: Record<string, string> = {
+        mode: 'insert',
+        kind,
+        filePath: targetHtmlFile,
+        label: file.name,
+      };
+      if (currentSlideContext?.slideKey) fields.slideKey = currentSlideContext.slideKey;
+      if (currentSlideContext?.containerSelector) fields.containerSelector = currentSlideContext.containerSelector;
+      if (anchorSelector) fields.afterSelector = anchorSelector;
 
-      const res = await fetch(`/api/projects/${proj.id}/slide-media/upload`, {
-        method: 'POST',
-        body: form,
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
+      const data = await uploadFileSmart<{
+        ok?: boolean;
+        error?: string;
+        sourceType?: string;
+        item?: unknown;
+        payload: NonNullable<typeof activeProject>;
+      }>(`/api/projects/${proj.id}/slide-media/upload`, file, fields);
+      if (!data.ok) {
         throw new Error(data.error || 'Không tải lên được tệp lên slide.');
       }
       setActiveProjectPayload(data.payload);
@@ -584,8 +594,13 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
           },
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.applied) {
+      const data = await parseJsonResponse<{
+        applied?: boolean;
+        reason?: string;
+        error?: string;
+        payload?: NonNullable<typeof activeProject>;
+      }>(res);
+      if (res.ok && data.applied && data.payload) {
         setActiveProjectPayload(data.payload);
         bumpPlayerKey();
         iframeRef.current?.contentWindow?.postMessage({ type: 'SCORM_VISUAL_DOM_ACTION', action }, '*');
@@ -1110,8 +1125,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
             Không tìm thấy Launch URL hợp lệ. Kiểm tra Manifest và mục Vấn đề.
             <button className="ml-2 underline" onClick={async () => {
               try {
-                const response = await fetch(`/api/projects/${proj.id}/reindex`, {method: 'POST'});
-                if (!response.ok) throw new Error(await response.text());
+                await fetchJson(`/api/projects/${proj.id}/reindex`, { method: 'POST' }, 'Không phân tích lại được bài giảng.');
                 await useStudioStore.getState().openProject(proj.id);
               } catch (e) {
                 useStudioStore.getState().setNotice({

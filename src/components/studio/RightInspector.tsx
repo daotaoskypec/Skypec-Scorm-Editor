@@ -23,10 +23,11 @@ import {
   Upload,
 } from 'lucide-react';
 import { isVisualDraftDirty, useStudioStore } from '../../store/useStudioStore.ts';
-import { ButtonActionType } from '../../shared/types.ts';
+import type { ButtonActionType } from '../../shared/types.ts';
 import { t } from '../../shared/locales.ts';
 import { flattenScos } from '../../core/manifest/manifestParser.ts';
 import { ConfirmDialog } from '../common/Modals.tsx';
+import { fetchJson, parseJsonResponse, uploadFileSmart } from '../../shared/apiClient.ts';
 
 function postToVisualSandbox(message: unknown) {
   const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
@@ -122,8 +123,15 @@ export const RightInspector: React.FC = () => {
           },
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.applied) {
+      const data = await parseJsonResponse<{
+        applied?: boolean;
+        reason?: string;
+        error?: string;
+        payload?: NonNullable<typeof activeProject>;
+        duplicatedId?: string;
+        sourceType?: string;
+      }>(res);
+      if (res.ok && data.applied && data.payload) {
         setActiveProjectPayload(data.payload);
         bumpPlayerKey();
         if (action === 'duplicate') {
@@ -168,13 +176,15 @@ export const RightInspector: React.FC = () => {
   const handleSlideMediaReplace = async (targetRelPath: string, file: File) => {
     setUploadingMedia(true);
     try {
-      const form = new FormData();
-      form.append('mode', 'replace');
-      form.append('targetRelPath', targetRelPath);
-      form.append('file', file);
-      const res = await fetch(`/api/projects/${proj.id}/slide-media/upload`, { method: 'POST', body: form });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi thay thế tệp trên slide');
+      const data = await uploadFileSmart<{
+        ok?: boolean;
+        error?: string;
+        payload: NonNullable<typeof activeProject>;
+      }>(`/api/projects/${proj.id}/slide-media/upload`, file, {
+        mode: 'replace',
+        targetRelPath,
+      });
+      if (!data.ok) throw new Error(data.error || 'Lỗi thay thế tệp trên slide');
       setActiveProjectPayload(data.payload);
       bumpPlayerKey();
       postToVisualSandbox({ type: 'SCORM_VISUAL_MEDIA_REFRESH', rawSrc: targetRelPath });
@@ -189,17 +199,22 @@ export const RightInspector: React.FC = () => {
   const handleSlideMediaUploadInsert = async (kind: 'image' | 'audio' | 'video', file: File) => {
     setUploadingMedia(true);
     try {
-      const form = new FormData();
-      form.append('mode', 'insert');
-      form.append('kind', kind);
-      form.append('filePath', fallbackHtmlPath);
-      if (currentSlideContext?.slideKey) form.append('slideKey', currentSlideContext.slideKey);
-      if (currentSlideContext?.containerSelector) form.append('containerSelector', currentSlideContext.containerSelector);
-      form.append('label', file.name);
-      form.append('file', file);
-      const res = await fetch(`/api/projects/${proj.id}/slide-media/upload`, { method: 'POST', body: form });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi tải lên slide');
+      const fields: Record<string, string> = {
+        mode: 'insert',
+        kind,
+        filePath: fallbackHtmlPath,
+        label: file.name,
+      };
+      if (currentSlideContext?.slideKey) fields.slideKey = currentSlideContext.slideKey;
+      if (currentSlideContext?.containerSelector) fields.containerSelector = currentSlideContext.containerSelector;
+      const data = await uploadFileSmart<{
+        ok?: boolean;
+        error?: string;
+        sourceType?: string;
+        item?: unknown;
+        payload: NonNullable<typeof activeProject>;
+      }>(`/api/projects/${proj.id}/slide-media/upload`, file, fields);
+      if (!data.ok) throw new Error(data.error || 'Lỗi tải lên slide');
       setActiveProjectPayload(data.payload);
       bumpPlayerKey();
       postToVisualSandbox({ type: 'SCORM_VISUAL_INSERT_PREVIEW', sourceType: data.sourceType, item: data.item });
@@ -212,16 +227,21 @@ export const RightInspector: React.FC = () => {
   };
 
   const createSnapshot = async () => {
-    const res = await fetch(`/api/projects/${proj.id}/versions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: snapLabel.trim() || 'Bản chụp thủ công' }),
-    });
-    const data = await res.json();
-    if (res.ok) {
+    try {
+      const data = await fetchJson<{ versions: typeof activeProject.versions }>(
+        `/api/projects/${proj.id}/versions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ label: snapLabel.trim() || 'Bản chụp thủ công' }),
+        },
+        'Không thể tạo bản chụp phiên bản mới.'
+      );
       setActiveProjectPayload({ ...activeProject, versions: data.versions });
       setSnapLabel('');
       setNotice({ type: 'success', text: 'Đã tạo bản chụp phiên bản mới.' });
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
     }
   };
 
@@ -230,17 +250,19 @@ export const RightInspector: React.FC = () => {
     setSnapBusy(true);
     try {
       if (confirmSnap.type === 'delete') {
-        const res = await fetch(`/api/projects/${proj.id}/versions/${confirmSnap.versionId}`, { method: 'DELETE' });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Không thể xóa bản chụp.');
+        const data = await fetchJson<{ versions: typeof activeProject.versions }>(
+          `/api/projects/${proj.id}/versions/${confirmSnap.versionId}`,
+          { method: 'DELETE' },
+          'Không thể xóa bản chụp.'
+        );
         setActiveProjectPayload({ ...activeProject, versions: data.versions });
         setNotice({ type: 'success', text: `Đã xóa bản chụp "${confirmSnap.label}".` });
       } else {
-        const res = await fetch(`/api/projects/${proj.id}/versions/${confirmSnap.versionId}/restore`, {
-          method: 'POST',
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Không thể khôi phục bản chụp.');
+        const data = await fetchJson<NonNullable<typeof activeProject>>(
+          `/api/projects/${proj.id}/versions/${confirmSnap.versionId}/restore`,
+          { method: 'POST' },
+          'Không thể khôi phục bản chụp.'
+        );
         resetWorkspaceAfterMutation(data, { clearTabs: true });
         setNotice({ type: 'success', text: `Đã khôi phục toàn bộ dự án từ "${confirmSnap.label}".` });
       }
@@ -261,18 +283,20 @@ export const RightInspector: React.FC = () => {
     setAiLoading(true);
     setAiOutput('');
     try {
-      const res = await fetch('/api/ai/assist', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          task: aiTask,
-          content: aiInput,
-          language,
-          context: `Khóa học: ${proj.courseTitle} (${proj.scormVersion})`,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi AI Assistant');
+      const data = await fetchJson<{ result: string }>(
+        '/api/ai/assist',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            task: aiTask,
+            content: aiInput,
+            language,
+            context: `Khóa học: ${proj.courseTitle} (${proj.scormVersion})`,
+          }),
+        },
+        'Lỗi AI Assistant'
+      );
       setAiOutput(data.result);
     } catch (e) {
       setAiOutput((e as Error).message);

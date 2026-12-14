@@ -5,7 +5,7 @@
   "type": "module",
 "scripts": {
   "dev": "tsx server.ts",
-  "start": "NODE_ENV=production tsx server.ts",
+  "start": "node server.ts",
   "build": "vite build",
   "preview": "vite preview",
   "clean": "rm -rf dist server.js",
@@ -31,7 +31,6 @@
     "vite": "^8.3.0",
     "zustand": "^5.1.0"
   },
-  "tsx": "^4.21.0",
   "devDependencies": {
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",

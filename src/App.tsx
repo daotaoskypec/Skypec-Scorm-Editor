@@ -11,7 +11,7 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import { CenterTab, useStudioStore } from './store/useStudioStore.ts';
+import { type CenterTab, useStudioStore } from './store/useStudioStore.ts';
 import { t } from './shared/locales.ts';
 import { HeaderBar } from './components/common/HeaderBar.tsx';
 import { CreateHtml5Modal, GuideModal, SettingsModal } from './components/common/Modals.tsx';

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { HardDrive, RefreshCw, Trash2 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore.ts';
+import { fetchJson } from '../../shared/apiClient.ts';
 
 type Usage = {
   workspaceBytes: number;
@@ -35,9 +36,7 @@ export function StoragePanel({ refreshKey }: { refreshKey: string }) {
     setBusy(true);
     setError('');
     try {
-      const r = await fetch('/api/storage');
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.error || 'Không thể đo dung lượng');
+      const d = await fetchJson<Usage>('/api/storage', undefined, 'Không thể đo dung lượng');
       setData(d);
     } catch (e) {
       setError((e as Error).message);
@@ -51,13 +50,15 @@ export function StoragePanel({ refreshKey }: { refreshKey: string }) {
     setCleaning(true);
     setError('');
     try {
-      const r = await fetch('/api/storage/cleanup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ removeBackups }),
-      });
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.error || 'Không thể dọn dẹp dung lượng');
+      const d = await fetchJson<Usage & { deletedSnapshots?: number; deletedBackups?: number; freedBytes?: number }>(
+        '/api/storage/cleanup',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ removeBackups }),
+        },
+        'Không thể dọn dẹp dung lượng'
+      );
       setData(d);
       setRemoveBackups(false);
       await fetchProjects();

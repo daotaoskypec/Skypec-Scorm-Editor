@@ -1,4 +1,4 @@
-import { ConverterCompatibilityReport, ParsedManifest } from '../../shared/types.ts';
+import type { ConverterCompatibilityReport, ParsedManifest } from '../../shared/types.ts';
 import { serializeUpdatedManifest } from '../manifest/manifestParser.ts';
 
 export function analyzeConversionCompatibility(

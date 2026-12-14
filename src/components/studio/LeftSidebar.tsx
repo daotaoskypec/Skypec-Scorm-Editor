@@ -23,9 +23,10 @@ import {
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore.ts';
 import { t } from '../../shared/locales.ts';
-import { ManifestItem, ProjectFileEntry } from '../../shared/types.ts';
+import type { ManifestItem, ProjectFileEntry } from '../../shared/types.ts';
 import { ConfirmDialog, PromptDialog } from '../common/Modals.tsx';
 import { flattenScos } from '../../core/manifest/manifestParser.ts';
+import { fetchJson, uploadFileSmart } from '../../shared/apiClient.ts';
 
 interface ExplorerTreeNode {
   name: string;
@@ -220,19 +221,21 @@ export const LeftSidebar: React.FC = () => {
   ) => {
     setBusyFileAction(true);
     try {
-      const res = await fetch(`/api/projects/${projId}/files/manage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action,
-          relPath,
-          newPath: options?.newPath,
-          isDirectory: options?.isDirectory,
-          content: options?.content,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Thao tác tệp thất bại');
+      const data = await fetchJson<NonNullable<typeof activeProject>>(
+        `/api/projects/${projId}/files/manage`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action,
+            relPath,
+            newPath: options?.newPath,
+            isDirectory: options?.isDirectory,
+            content: options?.content,
+          }),
+        },
+        'Thao tác tệp thất bại'
+      );
       setActiveProjectPayload(data);
 
       if (action === 'delete') {
@@ -272,12 +275,11 @@ export const LeftSidebar: React.FC = () => {
     try {
       let latestPayload = activeProject;
       for (const file of Array.from(fileList)) {
-        const form = new FormData();
-        if (selectedDir) form.append('targetDir', selectedDir);
-        form.append('file', file);
-        const res = await fetch(`/api/projects/${projId}/files/upload`, { method: 'POST', body: form });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || `Tải "${file.name}" thất bại`);
+        const data = await uploadFileSmart<{ ok: boolean; relPath: string; payload: NonNullable<typeof activeProject> }>(
+          `/api/projects/${projId}/files/upload`,
+          file,
+          selectedDir ? { targetDir: selectedDir } : undefined
+        );
         latestPayload = data.payload;
         uploadedCount += 1;
       }

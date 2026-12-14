@@ -12,7 +12,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore.ts';
-import { ConverterCompatibilityReport } from '../../shared/types.ts';
+import type { ConverterCompatibilityReport, ValidationReport } from '../../shared/types.ts';
+import { fetchJson } from '../../shared/apiClient.ts';
 
 export const ValidatorConverterPanel: React.FC = () => {
   const {
@@ -78,9 +79,10 @@ export const ValidatorConverterPanel: React.FC = () => {
     try {
       const flush = await flushPendingEditsBeforeExport(proj.id);
       if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi kiểm tra.');
-      const res = await fetch(`/api/projects/${proj.id}/validate`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi chạy Validator');
+      const data = await fetchJson<{
+        report: ValidationReport;
+        payload: NonNullable<typeof activeProject>;
+      }>(`/api/projects/${proj.id}/validate`, { method: 'POST' }, 'Lỗi chạy Validator');
       setActiveProjectPayload(data.payload);
       setNotice({
         type: data.report.summary.errors > 0 ? 'error' : 'success',
@@ -98,9 +100,10 @@ export const ValidatorConverterPanel: React.FC = () => {
     try {
       const flush = await flushPendingEditsBeforeExport(proj.id);
       if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi sửa lỗi.');
-      const res = await fetch(`/api/projects/${proj.id}/auto-repair`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Tự động sửa thất bại');
+      const data = await fetchJson<{
+        changes: string[];
+        payload: NonNullable<typeof activeProject>;
+      }>(`/api/projects/${proj.id}/auto-repair`, { method: 'POST' }, 'Tự động sửa thất bại');
       if (data.changes.length > 0) {
         resetWorkspaceAfterMutation(data.payload);
       } else {
@@ -125,9 +128,11 @@ export const ValidatorConverterPanel: React.FC = () => {
     try {
       const flush = await flushPendingEditsBeforeExport(proj.id);
       if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi di chuyển manifest.');
-      const res = await fetch(`/api/projects/${proj.id}/fix-nested-manifest`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không thể đưa imsmanifest.xml về gốc.');
+      const data = await fetchJson<{ payload?: NonNullable<typeof activeProject> }>(
+        `/api/projects/${proj.id}/fix-nested-manifest`,
+        { method: 'POST' },
+        'Không thể đưa imsmanifest.xml về gốc.'
+      );
       if (data.payload) {
         resetWorkspaceAfterMutation(data.payload, { clearTabs: true });
         setNotice({ type: 'success', text: 'Đã đưa imsmanifest.xml và nội dung về thư mục gốc workspace.' });
@@ -173,19 +178,25 @@ export const ValidatorConverterPanel: React.FC = () => {
   };
 
   const analyzeConversion = async () => {
-    const flush = await flushPendingEditsBeforeExport(proj.id);
-    if (!flush.ok) {
-      setNotice({ type: 'error', text: flush.error || 'Không thể lưu chỉnh sửa đang chờ.' });
-      return;
+    try {
+      const flush = await flushPendingEditsBeforeExport(proj.id);
+      if (!flush.ok) {
+        setNotice({ type: 'error', text: flush.error || 'Không thể lưu chỉnh sửa đang chờ.' });
+        return;
+      }
+      const data = await fetchJson<{ report: ConverterCompatibilityReport }>(
+        `/api/projects/${proj.id}/convert/analyze`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetVersion }),
+        },
+        'Lỗi phân tích chuyển đổi'
+      );
+      setCompatReport(data.report);
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
     }
-    const res = await fetch(`/api/projects/${proj.id}/convert/analyze`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetVersion }),
-    });
-    const data = await res.json();
-    if (res.ok) setCompatReport(data.report);
-    else setNotice({ type: 'error', text: data.error });
   };
 
   const executeConversion = async () => {
@@ -193,13 +204,15 @@ export const ValidatorConverterPanel: React.FC = () => {
     try {
       const flush = await flushPendingEditsBeforeExport(proj.id);
       if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi chuyển đổi.');
-      const res = await fetch(`/api/projects/${proj.id}/convert/execute`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetVersion }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi chuyển đổi');
+      const data = await fetchJson<{ convertedProject: { id: string } }>(
+        `/api/projects/${proj.id}/convert/execute`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetVersion }),
+        },
+        'Lỗi chuyển đổi'
+      );
       setNotice({
         type: 'success',
         text: `Đã tạo bản sao chuyển đổi sang ${targetVersion}. Đang mở dự án mới...`,

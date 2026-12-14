@@ -1,4 +1,4 @@
-import { ButtonActionConfig, ButtonActionType } from '../../shared/types.ts';
+import type { ButtonActionConfig, ButtonActionType } from '../../shared/types.ts';
 import { parseImsManifest } from '../manifest/manifestParser.ts';
 
 const VALID_BUTTON_ACTIONS = new Set<ButtonActionType>([

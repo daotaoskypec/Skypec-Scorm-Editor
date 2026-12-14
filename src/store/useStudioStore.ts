@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import {
+import type {
   AppLanguage,
   ButtonActionConfig,
   LearnerProfile,
@@ -16,6 +16,7 @@ import {
   VendorDetectionResult,
   VisualElementSelection,
 } from '../shared/types.ts';
+import { fetchJson, parseJsonResponse } from '../shared/apiClient.ts';
 
 export type CenterTab =
   | 'player'
@@ -363,8 +364,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   fetchProjects: async () => {
     set({ loadingProjects: true });
     try {
-      const res = await fetch('/api/projects');
-      const data = await res.json();
+      const data = await fetchJson<{ projects?: ProjectSummary[] }>('/api/projects', undefined, 'Không thể tải danh sách dự án');
       set({ projects: data.projects ?? [], loadingProjects: false });
     } catch (e) {
       set({ loadingProjects: false, notice: { type: 'error', text: (e as Error).message } });
@@ -374,9 +374,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   openProject: async (projectId) => {
     set({ loadingProject: true });
     try {
-      const res = await fetch(`/api/projects/${projectId}`);
-      if (!res.ok) throw new Error('Không thể tải dữ liệu dự án');
-      const data = (await res.json()) as ActiveProjectData;
+      const data = await fetchJson<ActiveProjectData>(`/api/projects/${projectId}`, undefined, 'Không thể tải dữ liệu dự án');
 
       // Pick first SCO automatically
       const firstOrg = data.manifest?.organizations?.[0];
@@ -398,7 +396,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           `/api/projects/${projectId}/runtime?attemptId=attempt-1&scoId=${encodeURIComponent(defaultSco ?? '')}`
         );
         if (rtRes.ok) {
-          const rtData = await rtRes.json();
+          const rtData = await parseJsonResponse<{ values?: Record<string, string>; logs?: RuntimeLogEntry[] }>(rtRes);
           runtimeValues = rtData.values ?? {};
           runtimeLogs = rtData.logs ?? [];
         }
@@ -494,9 +492,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return;
     }
     try {
-      const res = await fetch(`/api/projects/${projectId}/file?path=${encodeURIComponent(relPath)}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không đọc được tệp');
+      const data = await fetchJson<{ content: string }>(
+        `/api/projects/${projectId}/file?path=${encodeURIComponent(relPath)}`,
+        undefined,
+        'Không đọc được tệp'
+      );
       const newTab: OpenCodeTab = {
         relPath,
         content: data.content,
@@ -525,8 +525,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
     try {
       const res = await fetch(`/api/projects/${ap.project.id}/file?path=${encodeURIComponent(relPath)}`);
-      const data = await res.json();
       if (!res.ok) return;
+      const data = await parseJsonResponse<{ content: string }>(res);
       set((curr) => ({
         openTabs: curr.openTabs.map((t) =>
           t.relPath === relPath && t.content === t.savedContent
@@ -592,13 +592,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const tab = get().openTabs.find((t) => t.relPath === relPath);
     if (!tab) return true;
     try {
-      const res = await fetch(`/api/projects/${projectId}/file`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ relPath, content: tab.content }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi lưu tệp');
+      const data = await fetchJson<ActiveProjectData>(
+        `/api/projects/${projectId}/file`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ relPath, content: tab.content }),
+        },
+        'Lỗi lưu tệp'
+      );
       set((s) => ({
         activeProject: data,
         openTabs: s.openTabs.map((t) =>
@@ -708,13 +710,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
 
     try {
-      const res = await fetch(`/api/projects/${ap.project.id}/text-edits`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ edits: payloadEdits }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi lưu văn bản');
+      const data = await fetchJson<{ payload: ActiveProjectData; warnings?: string[] }>(
+        `/api/projects/${ap.project.id}/text-edits`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ edits: payloadEdits }),
+        },
+        'Lỗi lưu văn bản'
+      );
       set((curr) => ({
         activeProject: data.payload,
         textDrafts: {},
@@ -784,13 +788,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     try {
       for (const fp of targetFiles) {
         const fileItems = itemsSource.filter((q) => q.filePath === fp);
-        const res = await fetch(`/api/projects/${projectId}/quiz`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filePath: fp, items: fileItems }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || `Lỗi lưu câu hỏi (${fp})`);
+        const data = await fetchJson<ActiveProjectData>(
+          `/api/projects/${projectId}/quiz`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filePath: fp, items: fileItems }),
+          },
+          `Lỗi lưu câu hỏi (${fp})`
+        );
         latestPayload = data;
         savedCount += 1;
       }
@@ -869,13 +875,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
 
     try {
-      const res = await fetch(`/api/projects/${ap.project.id}/manifest`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(draft.mode === 'xml' ? { rawXml: draft.xmlDraft } : { manifest: draft.manifest }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi lưu imsmanifest.xml');
+      const data = await fetchJson<ActiveProjectData>(
+        `/api/projects/${ap.project.id}/manifest`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(draft.mode === 'xml' ? { rawXml: draft.xmlDraft } : { manifest: draft.manifest }),
+        },
+        'Lỗi lưu imsmanifest.xml'
+      );
       set((curr) => ({
         activeProject: data,
         manifestDraft: null,
@@ -1150,8 +1158,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             },
           }),
         });
-        const data = await res.json();
-        if (!res.ok || !data.applied) {
+        const data = await parseJsonResponse<{
+          applied?: boolean;
+          reason?: string;
+          error?: string;
+          payload?: ActiveProjectData;
+          sourceType?: string;
+          updatedFiles?: string[];
+        }>(res);
+        if (!res.ok || !data.applied || !data.payload) {
           const reason = data.reason || data.error || 'Không ánh xạ được selector để lưu trực tiếp.';
           if (!opts?.silent) {
             set({ notice: { type: 'error', text: reason } });

@@ -14,9 +14,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore.ts';
-import { MediaAsset, QuizItem, QuizQuestionType } from '../../shared/types.ts';
+import type { MediaAsset, QuizItem, QuizQuestionType } from '../../shared/types.ts';
 import { flattenScos } from '../../core/manifest/manifestParser.ts';
 import { ConfirmDialog } from '../common/Modals.tsx';
+import { fetchJson, uploadFileSmart } from '../../shared/apiClient.ts';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -263,13 +264,15 @@ export const MediaManagerPanel: React.FC = () => {
   const handleReplaceFile = async (targetRelPath: string, file: File) => {
     setReplacingPath(targetRelPath);
     try {
-      const form = new FormData();
-      form.append('mode', 'replace');
-      form.append('targetRelPath', targetRelPath);
-      form.append('file', file);
-      const res = await fetch(`/api/projects/${proj.id}/slide-media/upload`, { method: 'POST', body: form });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi thay thế media');
+      const data = await uploadFileSmart<{
+        ok?: boolean;
+        error?: string;
+        payload: NonNullable<typeof activeProject>;
+      }>(`/api/projects/${proj.id}/slide-media/upload`, file, {
+        mode: 'replace',
+        targetRelPath,
+      });
+      if (!data.ok) throw new Error(data.error || 'Lỗi thay thế media');
       setActiveProjectPayload(data.payload);
       bumpPlayerKey();
       const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
@@ -285,18 +288,23 @@ export const MediaManagerPanel: React.FC = () => {
   const handleUploadNewToSlide = async (kind: 'image' | 'audio' | 'video', file: File) => {
     setUploadingNew(true);
     try {
-      const form = new FormData();
-      form.append('mode', 'insert');
-      form.append('kind', kind);
-      form.append('filePath', targetHtmlPath);
-      if (currentSlideContext?.slideKey) form.append('slideKey', currentSlideContext.slideKey);
-      if (currentSlideContext?.containerSelector) form.append('containerSelector', currentSlideContext.containerSelector);
-      form.append('label', file.name);
-      form.append('file', file);
+      const fields: Record<string, string> = {
+        mode: 'insert',
+        kind,
+        filePath: targetHtmlPath,
+        label: file.name,
+      };
+      if (currentSlideContext?.slideKey) fields.slideKey = currentSlideContext.slideKey;
+      if (currentSlideContext?.containerSelector) fields.containerSelector = currentSlideContext.containerSelector;
 
-      const res = await fetch(`/api/projects/${proj.id}/slide-media/upload`, { method: 'POST', body: form });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'Lỗi tải media lên slide');
+      const data = await uploadFileSmart<{
+        ok?: boolean;
+        error?: string;
+        sourceType?: string;
+        item?: unknown;
+        payload: NonNullable<typeof activeProject>;
+      }>(`/api/projects/${proj.id}/slide-media/upload`, file, fields);
+      if (!data.ok) throw new Error(data.error || 'Lỗi tải media lên slide');
       setActiveProjectPayload(data.payload);
       bumpPlayerKey();
       const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
@@ -312,12 +320,11 @@ export const MediaManagerPanel: React.FC = () => {
   const handleUploadToPackage = async (file: File) => {
     setUploadingNew(true);
     try {
-      const form = new FormData();
-      form.append('targetDir', 'assets');
-      form.append('file', file);
-      const res = await fetch(`/api/projects/${proj.id}/files/upload`, { method: 'POST', body: form });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi tải tệp lên gói');
+      const data = await uploadFileSmart<{ ok: boolean; relPath: string; payload: NonNullable<typeof activeProject> }>(
+        `/api/projects/${proj.id}/files/upload`,
+        file,
+        { targetDir: 'assets' }
+      );
       setActiveProjectPayload(data.payload);
       bumpPlayerKey();
       setNotice({ type: 'success', text: `Đã tải "${data.relPath}" vào gói và đăng ký manifest.` });
@@ -332,13 +339,15 @@ export const MediaManagerPanel: React.FC = () => {
     if (!deleteMediaPath || deletingMedia) return;
     setDeletingMedia(true);
     try {
-      const res = await fetch(`/api/projects/${proj.id}/files/manage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'delete', relPath: deleteMediaPath.filePath, isDirectory: false }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không thể xóa tệp media');
+      const data = await fetchJson<NonNullable<typeof activeProject>>(
+        `/api/projects/${proj.id}/files/manage`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', relPath: deleteMediaPath.filePath, isDirectory: false }),
+        },
+        'Không thể xóa tệp media'
+      );
       setActiveProjectPayload(data);
       syncAfterFileDelete(deleteMediaPath.filePath, false);
       setNotice({ type: 'success', text: `Đã xóa "${deleteMediaPath.filePath}" và cập nhật manifest.` });
@@ -837,13 +846,15 @@ export const QuizEditorPanel: React.FC = () => {
   const handleCreateStarterBank = async () => {
     setCreatingBank(true);
     try {
-      const res = await fetch(`/api/projects/${proj.id}/quiz/create`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filePath: 'data/quiz-questions.json' }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không thể tạo ngân hàng câu hỏi');
+      const data = await fetchJson<NonNullable<typeof activeProject>>(
+        `/api/projects/${proj.id}/quiz/create`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filePath: 'data/quiz-questions.json' }),
+        },
+        'Không thể tạo ngân hàng câu hỏi'
+      );
       setActiveProjectPayload(data);
       reloadPlayer();
       setNotice({ type: 'success', text: 'Đã tạo ngân hàng câu hỏi mẫu và đăng ký vào manifest.' });

@@ -5,7 +5,10 @@ import { XMLValidator } from 'fast-xml-parser';
 import { validateXmlSafety } from '../security/xmlSecurity.ts';
 import { resolveConfinedPath } from '../security/zipSecurity.ts';
 import { parseImsManifest, serializeUpdatedManifest } from '../manifest/manifestParser.ts';
-import profile from './gt083-runtime-profile.json';
+
+const profile = JSON.parse(
+  fs.readFileSync(new URL('./gt083-runtime-profile.json', import.meta.url), 'utf8')
+) as Record<string, { sha256: string; replacement: string }>;
 
 function collectWorkspaceFiles(workspace: string): string[] {
   const result: string[] = [];

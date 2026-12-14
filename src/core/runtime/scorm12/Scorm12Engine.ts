@@ -1,4 +1,4 @@
-import { RuntimeLogEntry } from '../../../shared/types.ts';
+import type { RuntimeLogEntry } from '../../../shared/types.ts';
 
 export const SCORM12_ERRORS: Record<string, string> = {
   '0': 'No error',

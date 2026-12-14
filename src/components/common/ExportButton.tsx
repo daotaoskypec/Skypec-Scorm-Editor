@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore.ts';
+import { parseJsonResponse } from '../../shared/apiClient.ts';
 
 export function ExportButton({
   projectId,
@@ -32,10 +33,11 @@ export function ExportButton({
       setPhase('exporting');
       const r = await fetch(`/api/projects/${encodeURIComponent(projectId)}/export-zip`);
       if (!r.ok) {
-        const d = await r.json().catch(() => null);
+        const d = await parseJsonResponse<{ error?: string }>(r);
         throw new Error(d?.error || `HTTP ${r.status}`);
       }
       if (!r.headers.get('content-type')?.includes('application/zip')) {
+        await parseJsonResponse(r);
         throw new Error('Máy chủ không trả về ZIP');
       }
       const blob = await r.blob();

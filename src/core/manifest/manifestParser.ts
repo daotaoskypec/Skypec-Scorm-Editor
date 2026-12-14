@@ -1,5 +1,5 @@
 import { XMLBuilder, XMLParser, XMLValidator } from 'fast-xml-parser';
-import {
+import type {
   ManifestItem,
   ManifestMetadata,
   ManifestOrganization,

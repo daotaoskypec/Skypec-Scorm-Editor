@@ -11,8 +11,9 @@ import {
 import { useStudioStore } from '../../store/useStudioStore.ts';
 import { StoragePanel } from './StoragePanel.tsx';
 import { t } from '../../shared/locales.ts';
-import { ProjectSummary } from '../../shared/types.ts';
+import type { ProjectSummary, VendorDetectionResult } from '../../shared/types.ts';
 import { ConfirmDialog } from '../common/Modals.tsx';
+import { fetchJson, parseJsonResponse, uploadFileSmart } from '../../shared/apiClient.ts';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -51,11 +52,10 @@ export const DashboardView: React.FC<{
     if (uploading) return;
     setUploading(true);
     try {
-      const form = new FormData();
-      form.append('file', file);
-      const res = await fetch('/api/projects/import-zip', { method: 'POST', body: form });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Không thể nhập gói ZIP');
+      const data = await uploadFileSmart<{ project: ProjectSummary; vendor: VendorDetectionResult }>(
+        '/api/projects/import-zip',
+        file
+      );
       await fetchProjects();
       setNotice({ type: 'success', text: `Đã nhập gói "${data.project.courseTitle}" an toàn.` });
       await openProject(data.project.id);
@@ -70,9 +70,7 @@ export const DashboardView: React.FC<{
     if (!deleteTarget || deleting) return;
     setDeleting(true);
     try {
-      const res = await fetch(`/api/projects/${deleteTarget.id}`, { method: 'DELETE' });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(data?.error || 'Không thể xóa dự án');
+      await fetchJson(`/api/projects/${deleteTarget.id}`, { method: 'DELETE' }, 'Không thể xóa dự án');
       await fetchProjects();
       setNotice({ type: 'success', text: `Đã xóa dự án "${deleteTarget.courseTitle}".` });
       setDeleteTarget(null);
@@ -84,8 +82,14 @@ export const DashboardView: React.FC<{
   };
 
   const handleLoadFixtures = async () => {
-    await fetch('/api/projects/load-fixtures', { method: 'POST' });
-    await fetchProjects();
+    try {
+      const res = await fetch('/api/projects/load-fixtures', { method: 'POST' });
+      const data = await parseJsonResponse<{ error?: string }>(res);
+      if (!res.ok) throw new Error(data.error || 'Không thể nạp gói mẫu.');
+      await fetchProjects();
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    }
   };
 
   const filtered = useMemo(() => {

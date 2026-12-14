@@ -1,4 +1,4 @@
-import { ManifestItem, ManifestOrganization } from '../../shared/types.ts';
+import type { ManifestItem, ManifestOrganization } from '../../shared/types.ts';
 import { flattenScos } from '../manifest/manifestParser.ts';
 
 export interface ActivityNodeState {
