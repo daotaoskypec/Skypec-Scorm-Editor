@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bold,
+  Crop,
   Eye,
   EyeOff,
   FileAudio,
@@ -28,6 +29,8 @@ import { t } from '../../shared/locales.ts';
 import { flattenScos } from '../../core/manifest/manifestParser.ts';
 import { ConfirmDialog } from '../common/Modals.tsx';
 import { fetchJson, parseJsonResponse, uploadFileSmart } from '../../shared/apiClient.ts';
+import { isCroppableRasterImagePath, resolveWorkspaceImagePath } from '../../core/media/imageCropMath.ts';
+import { ImageCropModal } from './ImageCropModal.tsx';
 
 function postToVisualSandbox(message: unknown) {
   const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
@@ -75,6 +78,7 @@ export const RightInspector: React.FC = () => {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiOutput, setAiOutput] = useState('');
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [cropTargetPath, setCropTargetPath] = useState<string | null>(null);
 
   const voiceUpRef = useRef<HTMLInputElement | null>(null);
   const imageUpRef = useRef<HTMLInputElement | null>(null);
@@ -435,6 +439,31 @@ export const RightInspector: React.FC = () => {
                 <div className="text-[13px] text-[var(--skypec-ink-muted)]">
                   Mức hỗ trợ: <strong>{visualSelection.capability}</strong>
                 </div>
+
+                {visualSelection.tagName === 'img' && (() => {
+                  const imgRelPath = resolveWorkspaceImagePath(
+                    visualSelection.attributes?.src,
+                    visualFilePath || currentSlideContext?.filePath,
+                    proj.id
+                  );
+                  if (!imgRelPath || !isCroppableRasterImagePath(imgRelPath)) return null;
+                  return (
+                    <div className="p-2.5 rounded border border-[#B8D8E6] bg-[#E6F2F7]/50 flex items-center justify-between gap-2">
+                      <span className="font-mono text-[12px] text-[var(--skypec-ink)] truncate" title={imgRelPath}>
+                        {imgRelPath.split('/').pop()}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="inspector-crop-btn"
+                        onClick={() => setCropTargetPath(imgRelPath)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Crop className="w-3.5 h-3.5" />
+                        <span>Cắt ảnh</span>
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 <div>
                   <label className="block font-medium mb-1">
@@ -1218,20 +1247,36 @@ export const RightInspector: React.FC = () => {
                           {m.src}
                         </div>
                         {!/^(https?:|data:|blob:)/i.test(m.src) && (
-                          <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer text-[13px]">
-                            <Upload className="w-3 h-3" />
-                            <span>Thay thế tệp</span>
-                            <input
-                              type="file"
-                              accept={m.kind === 'video' ? 'video/*' : 'image/*'}
-                              className="hidden"
-                              onChange={(e) => {
-                                const f = e.target.files?.[0];
-                                if (f) handleSlideMediaReplace(m.src, f);
-                                e.target.value = '';
-                              }}
-                            />
-                          </label>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer text-[13px]">
+                              <Upload className="w-3 h-3" />
+                              <span>Thay thế tệp</span>
+                              <input
+                                type="file"
+                                accept={m.kind === 'video' ? 'video/*' : 'image/*'}
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) handleSlideMediaReplace(m.src, f);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            {m.kind === 'image' && (() => {
+                              const resolved = resolveWorkspaceImagePath(m.src, currentSlideContext?.filePath, proj.id) || m.src;
+                              if (!isCroppableRasterImagePath(resolved)) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setCropTargetPath(resolved)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#006C99]/40 text-[#006C99] bg-[#E6F2F7]/70 hover:bg-[#D4E9F3] font-semibold cursor-pointer text-[13px]"
+                                >
+                                  <Crop className="w-3 h-3" />
+                                  <span>Cắt ảnh</span>
+                                </button>
+                              );
+                            })()}
+                          </div>
                         )}
                       </div>
                     ))
@@ -1351,6 +1396,13 @@ export const RightInspector: React.FC = () => {
           </div>
         )}
       </div>
+
+      <ImageCropModal
+        open={Boolean(cropTargetPath)}
+        projectId={proj.id}
+        targetRelPath={cropTargetPath}
+        onClose={() => setCropTargetPath(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(confirmSnap)}

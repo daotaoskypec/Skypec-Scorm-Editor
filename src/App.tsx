@@ -58,6 +58,63 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [notice, setNotice]);
 
+  useEffect(() => {
+    if (!activeProject || guideOpen || settingsOpen || html5ModalOpen) return;
+
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = (e.key || '').toLowerCase();
+      if (key !== 'z' && key !== 'y') return;
+
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        if (target.closest('.monaco-editor') || target.closest('[role="dialog"], [aria-modal="true"]')) {
+          return;
+        }
+        const tag = target.tagName;
+        const inputType = tag === 'INPUT' ? ((target as HTMLInputElement).type || 'text').toLowerCase() : '';
+        const textInputTypes = new Set([
+          'text',
+          'search',
+          'url',
+          'email',
+          'number',
+          'password',
+          'tel',
+          'date',
+          'datetime-local',
+          'time',
+        ]);
+        if (
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable ||
+          (tag === 'INPUT' && textInputTypes.has(inputType))
+        ) {
+          return;
+        }
+      }
+
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        return;
+      }
+
+      const state = useStudioStore.getState();
+      if (!state.activeProject || state.undoBusy) return;
+
+      e.preventDefault();
+      if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        void state.performRedo();
+      } else {
+        void state.performUndo();
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [activeProject, guideOpen, settingsOpen, html5ModalOpen]);
+
   const centerTabs: Array<{ id: CenterTab; label: string; icon: typeof Play }> = [
     { id: 'player', label: language === 'vi' ? 'Chạy thử' : 'Player', icon: Play },
     { id: 'visual', label: language === 'vi' ? 'Trực quan' : 'Visual', icon: Layers },

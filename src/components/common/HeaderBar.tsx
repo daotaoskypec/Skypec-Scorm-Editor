@@ -39,13 +39,22 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     manifestDraft,
     visualSelection,
     visualDraft,
+    visualDraftUndoStack,
+    visualDraftRedoStack,
+    textDraftUndoStack,
+    textDraftRedoStack,
+    quizDraftUndoStack,
+    quizDraftRedoStack,
+    manifestDraftUndoStack,
+    manifestDraftRedoStack,
+    undoBusy,
     saveCodeFile,
     saveTextDrafts,
     saveQuizFiles,
     saveManifestDraft,
     commitVisualDraft,
-    undoCodeEdit,
-    redoCodeEdit,
+    performUndo,
+    performRedo,
     setCenterTab,
     setRightTab,
     reloadPlayer,
@@ -63,6 +72,36 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const hasUnsavedManifest = Boolean(
     activeProject && manifestDraft?.projectId === activeProject.project.id && manifestDraft.dirty
   );
+
+  const hasDraftUndo =
+    (centerTab === 'visual' && visualDraftUndoStack.length > 0 && Boolean(visualDraft)) ||
+    (centerTab === 'code' && Boolean(currentTab && currentTab.undoStack.length > 0)) ||
+    (centerTab === 'text' && textDraftUndoStack.length > 0) ||
+    (centerTab === 'quiz' && quizDraftUndoStack.length > 0 && Boolean(quizDraft)) ||
+    (centerTab === 'manifest' && manifestDraftUndoStack.length > 0 && Boolean(manifestDraft));
+
+  const hasDraftRedo =
+    (centerTab === 'visual' && visualDraftRedoStack.length > 0 && Boolean(visualDraft)) ||
+    (centerTab === 'code' && Boolean(currentTab && currentTab.redoStack.length > 0)) ||
+    (centerTab === 'text' && textDraftRedoStack.length > 0) ||
+    (centerTab === 'quiz' && quizDraftRedoStack.length > 0 && Boolean(quizDraft)) ||
+    (centerTab === 'manifest' && manifestDraftRedoStack.length > 0 && Boolean(manifestDraft));
+
+  const workspaceUndoState = activeProject?.undoState;
+  const canUndoNow = Boolean(activeProject && !undoBusy && (hasDraftUndo || workspaceUndoState?.canUndo));
+  const canRedoNow = Boolean(activeProject && !undoBusy && (hasDraftRedo || workspaceUndoState?.canRedo));
+
+  const undoTitle = hasDraftUndo
+    ? 'Hoàn tác chỉnh sửa hiện tại (Ctrl+Z)'
+    : workspaceUndoState?.canUndo
+    ? `Hoàn tác: ${workspaceUndoState.undoLabel || 'thay đổi gần nhất'} (Ctrl+Z)`
+    : 'Chưa có thao tác để hoàn tác (Ctrl+Z)';
+
+  const redoTitle = hasDraftRedo
+    ? 'Làm lại chỉnh sửa vừa hoàn tác (Ctrl+Y)'
+    : workspaceUndoState?.canRedo
+    ? `Làm lại: ${workspaceUndoState.redoLabel || 'thao tác vừa hoàn tác'} (Ctrl+Y)`
+    : 'Chưa có thao tác để làm lại (Ctrl+Y)';
 
   if (!activeProject) {
     // Clean 3-zone Top Bar Contract on Dashboard
@@ -141,7 +180,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </button>
         <div className="h-4 w-px bg-white/25 shrink-0" />
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-display font-semibold text-sm truncate max-w-[280px]">{proj.courseTitle}</span>
+          <span className="font-display font-semibold text-sm truncate max-w-[220px]">{proj.courseTitle}</span>
           <span className="text-xs text-white/80 whitespace-nowrap shrink-0">
             · {proj.scormVersion} · {proj.vendorName}
           </span>
@@ -180,44 +219,46 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           };
 
           return (
-            <>
-              <button
-                type="button"
-                onClick={handleHeaderSave}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                  isDirty
-                    ? 'bg-[#EECD2B] text-[#173549] hover:bg-[#DFBE1D]'
-                    : 'bg-white/15 text-white hover:bg-white/25'
-                }`}
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>{isDirty ? `${t(language, 'save')}*` : t(language, 'save')}</span>
-              </button>
-              {centerTab === 'code' && currentTab && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => undoCodeEdit(currentTab.relPath)}
-                    disabled={currentTab.undoStack.length === 0}
-                    aria-label={t(language, 'undo')}
-                    className="p-1.5 rounded bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white cursor-pointer"
-                  >
-                    <Undo2 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => redoCodeEdit(currentTab.relPath)}
-                    disabled={currentTab.redoStack.length === 0}
-                    aria-label={t(language, 'redo')}
-                    className="p-1.5 rounded bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white cursor-pointer"
-                  >
-                    <Redo2 className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              )}
-            </>
+            <button
+              type="button"
+              onClick={handleHeaderSave}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                isDirty
+                  ? 'bg-[#EECD2B] text-[#173549] hover:bg-[#DFBE1D]'
+                  : 'bg-white/15 text-white hover:bg-white/25'
+              }`}
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{isDirty ? `${t(language, 'save')}*` : t(language, 'save')}</span>
+            </button>
           );
         })()}
+
+        <div className="inline-flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => void performUndo()}
+            disabled={!canUndoNow}
+            title={undoTitle}
+            aria-label={`${t(language, 'undo')} (Ctrl+Z)`}
+            data-testid="studio-undo-btn"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white/10 hover:bg-white/20 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span>{t(language, 'undo')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void performRedo()}
+            disabled={!canRedoNow}
+            title={redoTitle}
+            aria-label={`${t(language, 'redo')} (Ctrl+Y)`}
+            data-testid="studio-redo-btn"
+            className="p-1.5 rounded bg-white/10 hover:bg-white/20 disabled:opacity-40 disabled:cursor-not-allowed text-white shrink-0 cursor-pointer"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
         <button
           type="button"

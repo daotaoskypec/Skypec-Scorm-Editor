@@ -12,6 +12,7 @@ import type {
   RuntimeLogEntry,
   SlideContext,
   TextSegment,
+  UndoStateSummary,
   ValidationReport,
   VendorDetectionResult,
   VisualElementSelection,
@@ -44,6 +45,7 @@ export interface ActiveProjectData {
   versions: ProjectVersionSnapshot[];
   learners: LearnerProfile[];
   latestValidation: ValidationReport | null;
+  undoState?: UndoStateSummary;
 }
 
 export interface VisualDraft {
@@ -130,6 +132,20 @@ function enqueueVisualCommit<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+const MAX_DRAFT_HISTORY = 30;
+let lastVisualPushAt = 0;
+let lastVisualPushSig = '';
+let lastTextPushAt = 0;
+let lastTextPushSig = '';
+let lastQuizPushAt = 0;
+let lastQuizPushSig = '';
+let lastManifestPushAt = 0;
+let lastManifestPushSig = '';
+
+function cloneDeep<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v)) as T;
+}
+
 export interface OpenCodeTab {
   relPath: string;
   content: string;
@@ -171,10 +187,17 @@ interface StudioState {
   openTabs: OpenCodeTab[];
   activeCodePath: string | null;
 
-  // Persistent editor drafts across tab unmounts
+  // Persistent editor drafts across tab unmounts + local draft Undo/Redo stacks
   textDrafts: Record<string, string>;
+  textDraftUndoStack: Array<Record<string, string>>;
+  textDraftRedoStack: Array<Record<string, string>>;
   quizDraft: QuizDraftState | null;
+  quizDraftUndoStack: QuizDraftState[];
+  quizDraftRedoStack: QuizDraftState[];
   manifestDraft: ManifestDraftState | null;
+  manifestDraftUndoStack: ManifestDraftState[];
+  manifestDraftRedoStack: ManifestDraftState[];
+  undoBusy: boolean;
 
   // Player & Runtime
   activeScoId: string | null;
@@ -193,6 +216,8 @@ interface StudioState {
   visualSelection: VisualElementSelection | null;
   visualFilePath: string | null;
   visualDraft: VisualDraft | null;
+  visualDraftUndoStack: VisualDraft[];
+  visualDraftRedoStack: VisualDraft[];
   visualOriginalText: string;
   visualInteractionMode: 'select' | 'transform' | 'navigate';
   currentSlideContext: SlideContext | null;
@@ -273,6 +298,11 @@ interface StudioState {
   flushPendingEditsBeforeExport: (
     projectId?: string
   ) => Promise<{ ok: boolean; savedCount: number; error?: string }>;
+
+  undoWorkspace: () => Promise<boolean>;
+  redoWorkspace: () => Promise<boolean>;
+  performUndo: () => Promise<void>;
+  performRedo: () => Promise<void>;
 }
 
 export const useStudioStore = create<StudioState>((set, get) => ({
@@ -292,8 +322,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   openTabs: [],
   activeCodePath: null,
   textDrafts: {},
+  textDraftUndoStack: [],
+  textDraftRedoStack: [],
   quizDraft: null,
+  quizDraftUndoStack: [],
+  quizDraftRedoStack: [],
   manifestDraft: null,
+  manifestDraftUndoStack: [],
+  manifestDraftRedoStack: [],
+  undoBusy: false,
 
   activeScoId: null,
   attemptId: 'attempt-1',
@@ -310,6 +347,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   visualSelection: null,
   visualFilePath: null,
   visualDraft: null,
+  visualDraftUndoStack: [],
+  visualDraftRedoStack: [],
   visualOriginalText: '',
   visualInteractionMode: 'select',
   currentSlideContext: null,
@@ -412,8 +451,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         openTabs: [],
         activeCodePath: null,
         textDrafts: {},
+        textDraftUndoStack: [],
+        textDraftRedoStack: [],
         quizDraft: null,
+        quizDraftUndoStack: [],
+        quizDraftRedoStack: [],
         manifestDraft: null,
+        manifestDraftUndoStack: [],
+        manifestDraftRedoStack: [],
         runtimeValues,
         runtimeLogs,
         playerKey: s.playerKey + 1,
@@ -421,6 +466,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         visualSelection: null,
         visualFilePath: null,
         visualDraft: null,
+        visualDraftUndoStack: [],
+        visualDraftRedoStack: [],
         visualOriginalText: '',
         currentSlideContext: null,
       }));
@@ -435,10 +482,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       openTabs: [],
       activeCodePath: null,
       textDrafts: {},
+      textDraftUndoStack: [],
+      textDraftRedoStack: [],
       quizDraft: null,
+      quizDraftUndoStack: [],
+      quizDraftRedoStack: [],
       manifestDraft: null,
+      manifestDraftUndoStack: [],
+      manifestDraftRedoStack: [],
       visualSelection: null,
       visualDraft: null,
+      visualDraftUndoStack: [],
+      visualDraftRedoStack: [],
       visualOriginalText: '',
       currentSlideContext: null,
     });
@@ -471,10 +526,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         openTabs: nextTabs,
         activeCodePath: nextActiveCodePath,
         textDrafts: {},
+        textDraftUndoStack: [],
+        textDraftRedoStack: [],
         quizDraft: null,
+        quizDraftUndoStack: [],
+        quizDraftRedoStack: [],
         manifestDraft: null,
+        manifestDraftUndoStack: [],
+        manifestDraftRedoStack: [],
         visualSelection: null,
         visualDraft: null,
+        visualDraftUndoStack: [],
+        visualDraftRedoStack: [],
         visualOriginalText: '',
         ...(opts?.clearTabs ? { visualFilePath: null, currentSlideContext: null } : {}),
         playerKey: s.playerKey + 1,
@@ -685,12 +748,34 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       } else {
         next[segmentId] = nextValue;
       }
-      return { textDrafts: next };
+      const now = Date.now();
+      const sig = segmentId;
+      const shouldPush = now - lastTextPushAt > 700 || lastTextPushSig !== sig;
+      lastTextPushAt = now;
+      lastTextPushSig = sig;
+      return {
+        textDrafts: next,
+        ...(shouldPush
+          ? {
+              textDraftUndoStack: [...s.textDraftUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.textDrafts)],
+              textDraftRedoStack: [],
+            }
+          : { textDraftRedoStack: [] }),
+      };
     }),
 
-  setTextDraftsBatch: (nextDrafts) => set({ textDrafts: nextDrafts }),
+  setTextDraftsBatch: (nextDrafts) =>
+    set((s) => {
+      lastTextPushAt = 0;
+      lastTextPushSig = '';
+      return {
+        textDrafts: nextDrafts,
+        textDraftUndoStack: [...s.textDraftUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.textDrafts)],
+        textDraftRedoStack: [],
+      };
+    }),
 
-  clearTextDrafts: () => set({ textDrafts: {} }),
+  clearTextDrafts: () => set({ textDrafts: {}, textDraftUndoStack: [], textDraftRedoStack: [] }),
 
   saveTextDrafts: async (opts) => {
     const s = get();
@@ -722,6 +807,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set((curr) => ({
         activeProject: data.payload,
         textDrafts: {},
+        textDraftUndoStack: [],
+        textDraftRedoStack: [],
         openTabs: curr.openTabs.map((t) =>
           t.content === t.savedContent ? { ...t, stale: true } : t
         ),
@@ -748,22 +835,40 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   setQuizDraftItems: (projectId, items, dirtyFilePath) =>
     set((s) => {
-      const existingDirty =
-        s.quizDraft?.projectId === projectId ? s.quizDraft.dirtyFiles : [];
+      const prevDraft: QuizDraftState =
+        s.quizDraft?.projectId === projectId
+          ? s.quizDraft
+          : {
+              projectId,
+              items: cloneDeep(s.activeProject?.quizItems ?? []),
+              dirtyFiles: [],
+            };
+      const existingDirty = prevDraft.dirtyFiles;
       const nextDirty =
         dirtyFilePath && !existingDirty.includes(dirtyFilePath)
           ? [...existingDirty, dirtyFilePath]
           : existingDirty;
+      const now = Date.now();
+      const sig = `${dirtyFilePath || ''}:${items.length}`;
+      const shouldPush = now - lastQuizPushAt > 650 || lastQuizPushSig !== sig;
+      lastQuizPushAt = now;
+      lastQuizPushSig = sig;
       return {
         quizDraft: {
           projectId,
           items,
           dirtyFiles: nextDirty,
         },
+        ...(shouldPush
+          ? {
+              quizDraftUndoStack: [...s.quizDraftUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(prevDraft)],
+              quizDraftRedoStack: [],
+            }
+          : { quizDraftRedoStack: [] }),
       };
     }),
 
-  clearQuizDraft: () => set({ quizDraft: null }),
+  clearQuizDraft: () => set({ quizDraft: null, quizDraftUndoStack: [], quizDraftRedoStack: [] }),
 
   saveQuizFiles: async (filePaths, opts) => {
     const s = get();
@@ -813,6 +918,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             remainingDirty.length > 0 && prevDraft
               ? { ...prevDraft, dirtyFiles: remainingDirty }
               : null,
+          quizDraftUndoStack: [],
+          quizDraftRedoStack: [],
           openTabs: curr.openTabs.map((t) =>
             t.content === t.savedContent ? { ...t, stale: true } : t
           ),
@@ -849,6 +956,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
               xmlDraft: ap?.rawManifestXml || '',
               dirty: false,
             };
+      const isEdit = Boolean(patch.dirty) || patch.manifest !== undefined || patch.xmlDraft !== undefined;
+      const now = Date.now();
+      const sig = patch.xmlDraft !== undefined ? 'xml' : 'form';
+      const shouldPush = isEdit && (sig !== 'xml' || now - lastManifestPushAt > 700 || lastManifestPushSig !== sig);
+      if (isEdit) {
+        lastManifestPushAt = now;
+        lastManifestPushSig = sig;
+      }
       return {
         manifestDraft: {
           ...prev,
@@ -857,10 +972,21 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ...(patch.xmlDraft !== undefined ? { xmlDraft: patch.xmlDraft } : {}),
           ...(patch.dirty !== undefined ? { dirty: patch.dirty } : {}),
         },
+        ...(shouldPush
+          ? {
+              manifestDraftUndoStack: [
+                ...s.manifestDraftUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)),
+                cloneDeep(prev),
+              ],
+              manifestDraftRedoStack: [],
+            }
+          : isEdit
+          ? { manifestDraftRedoStack: [] }
+          : {}),
       };
     }),
 
-  clearManifestDraft: () => set({ manifestDraft: null }),
+  clearManifestDraft: () => set({ manifestDraft: null, manifestDraftUndoStack: [], manifestDraftRedoStack: [] }),
 
   saveManifestDraft: async (opts) => {
     const s = get();
@@ -887,6 +1013,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set((curr) => ({
         activeProject: data,
         manifestDraft: null,
+        manifestDraftUndoStack: [],
+        manifestDraftRedoStack: [],
         openTabs: curr.openTabs.map((t) =>
           t.content === t.savedContent ? { ...t, stale: true } : t
         ),
@@ -965,11 +1093,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
 
     set((curr) => {
+      lastVisualPushAt = 0;
+      lastVisualPushSig = '';
       if (!visualSelection) {
         return {
           visualSelection: null,
           visualFilePath: visualFilePath ?? curr.visualFilePath,
           visualDraft: null,
+          visualDraftUndoStack: [],
+          visualDraftRedoStack: [],
           visualOriginalText: '',
         };
       }
@@ -983,6 +1115,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         visualSelection,
         visualFilePath: visualFilePath ?? curr.visualFilePath,
         visualOriginalText: visualSelection.textContent || '',
+        visualDraftUndoStack: [],
+        visualDraftRedoStack: [],
         visualDraft: {
           textContent: visualSelection.textContent || '',
           color: fg.hex,
@@ -1052,7 +1186,23 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             lengthKeys.has(k) && /^-?\d+(?:\.\d+)?$/.test(trimmed) ? `${trimmed}px` : v;
         }
       }
+      const patchKeys = Object.keys(patch).sort().join(',');
+      const sig = `${s.visualSelection?.selector || ''}:${patchKeys}`;
+      const now = Date.now();
+      const isTextOrColor = patchKeys === 'textContent' || patchKeys.includes('color') || patchKeys.includes('backgroundColor');
+      const shouldPush = !isTextOrColor || now - lastVisualPushAt > 550 || lastVisualPushSig !== sig;
+      lastVisualPushAt = now;
+      lastVisualPushSig = sig;
       return {
+        ...(shouldPush
+          ? {
+              visualDraftUndoStack: [
+                ...s.visualDraftUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)),
+                cloneDeep(s.visualDraft),
+              ],
+              visualDraftRedoStack: [],
+            }
+          : { visualDraftRedoStack: [] }),
         visualDraft: {
           ...s.visualDraft,
           ...patch,
@@ -1190,6 +1340,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             ...(sameElement && curr.visualDraft
               ? {
                   visualOriginalText: snap.draft.textModified ? snap.draft.textContent : curr.visualOriginalText,
+                  visualDraftUndoStack: [],
+                  visualDraftRedoStack: [],
                   visualDraft: {
                     ...curr.visualDraft,
                     changedStyles: {},
@@ -1293,6 +1445,202 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
 
     return { ok: true, savedCount };
+  },
+
+  undoWorkspace: async () => {
+    const s = get();
+    const ap = s.activeProject;
+    if (!ap || s.undoBusy) return false;
+    set({ undoBusy: true });
+    try {
+      await visualCommitQueue;
+      const data = await fetchJson<{
+        ok: boolean;
+        undone: boolean;
+        label?: string;
+        payload: ActiveProjectData;
+      }>(`/api/projects/${ap.project.id}/undo`, { method: 'POST' }, 'Không thể hoàn tác thao tác');
+      if (!data.undone) {
+        set({
+          activeProject: data.payload,
+          notice: { type: 'info', text: 'Không còn thao tác nào để hoàn tác.' },
+        });
+        return false;
+      }
+      get().resetWorkspaceAfterMutation(data.payload);
+      set({
+        notice: {
+          type: 'success',
+          text: `Đã hoàn tác: ${data.label || 'thay đổi gần nhất'}`,
+        },
+      });
+      return true;
+    } catch (e) {
+      set({ notice: { type: 'error', text: (e as Error).message } });
+      return false;
+    } finally {
+      set({ undoBusy: false });
+    }
+  },
+
+  redoWorkspace: async () => {
+    const s = get();
+    const ap = s.activeProject;
+    if (!ap || s.undoBusy) return false;
+    set({ undoBusy: true });
+    try {
+      await visualCommitQueue;
+      const data = await fetchJson<{
+        ok: boolean;
+        redone: boolean;
+        label?: string;
+        payload: ActiveProjectData;
+      }>(`/api/projects/${ap.project.id}/redo`, { method: 'POST' }, 'Không thể làm lại thao tác');
+      if (!data.redone) {
+        set({
+          activeProject: data.payload,
+          notice: { type: 'info', text: 'Không còn thao tác nào để làm lại.' },
+        });
+        return false;
+      }
+      get().resetWorkspaceAfterMutation(data.payload);
+      set({
+        notice: {
+          type: 'success',
+          text: `Đã làm lại: ${data.label || 'thao tác vừa hoàn tác'}`,
+        },
+      });
+      return true;
+    } catch (e) {
+      set({ notice: { type: 'error', text: (e as Error).message } });
+      return false;
+    } finally {
+      set({ undoBusy: false });
+    }
+  },
+
+  performUndo: async () => {
+    const s = get();
+    if (!s.activeProject || s.undoBusy) return;
+
+    if (s.centerTab === 'visual' && s.visualDraftUndoStack.length > 0 && s.visualDraft) {
+      const prev = s.visualDraftUndoStack[s.visualDraftUndoStack.length - 1];
+      set({
+        visualDraft: prev,
+        visualDraftUndoStack: s.visualDraftUndoStack.slice(0, -1),
+        visualDraftRedoStack: [...s.visualDraftRedoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.visualDraft)],
+        notice: { type: 'info', text: 'Đã hoàn tác chỉnh sửa trực quan vừa thực hiện.' },
+      });
+      return;
+    }
+
+    if (s.centerTab === 'code' && s.activeCodePath) {
+      const tab = s.openTabs.find((t) => t.relPath === s.activeCodePath);
+      if (tab && tab.undoStack.length > 0) {
+        s.undoCodeEdit(s.activeCodePath);
+        set({ notice: { type: 'info', text: `Đã hoàn tác thay đổi mã nguồn trong ${s.activeCodePath}` } });
+        return;
+      }
+    }
+
+    if (s.centerTab === 'text' && s.textDraftUndoStack.length > 0) {
+      const prev = s.textDraftUndoStack[s.textDraftUndoStack.length - 1];
+      set({
+        textDrafts: prev,
+        textDraftUndoStack: s.textDraftUndoStack.slice(0, -1),
+        textDraftRedoStack: [...s.textDraftRedoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.textDrafts)],
+        notice: { type: 'info', text: 'Đã hoàn tác bản nháp văn bản.' },
+      });
+      return;
+    }
+
+    if (s.centerTab === 'quiz' && s.quizDraftUndoStack.length > 0 && s.quizDraft) {
+      const prev = s.quizDraftUndoStack[s.quizDraftUndoStack.length - 1];
+      set({
+        quizDraft: prev,
+        quizDraftUndoStack: s.quizDraftUndoStack.slice(0, -1),
+        quizDraftRedoStack: [...s.quizDraftRedoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.quizDraft)],
+        notice: { type: 'info', text: 'Đã hoàn tác chỉnh sửa câu hỏi.' },
+      });
+      return;
+    }
+
+    if (s.centerTab === 'manifest' && s.manifestDraftUndoStack.length > 0 && s.manifestDraft) {
+      const prev = s.manifestDraftUndoStack[s.manifestDraftUndoStack.length - 1];
+      set({
+        manifestDraft: prev,
+        manifestDraftUndoStack: s.manifestDraftUndoStack.slice(0, -1),
+        manifestDraftRedoStack: [...s.manifestDraftRedoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.manifestDraft)],
+        notice: { type: 'info', text: 'Đã hoàn tác chỉnh sửa Manifest.' },
+      });
+      return;
+    }
+
+    if (s.activeProject.undoState?.canUndo) {
+      await s.undoWorkspace();
+    }
+  },
+
+  performRedo: async () => {
+    const s = get();
+    if (!s.activeProject || s.undoBusy) return;
+
+    if (s.centerTab === 'visual' && s.visualDraftRedoStack.length > 0 && s.visualDraft) {
+      const next = s.visualDraftRedoStack[s.visualDraftRedoStack.length - 1];
+      set({
+        visualDraft: next,
+        visualDraftRedoStack: s.visualDraftRedoStack.slice(0, -1),
+        visualDraftUndoStack: [...s.visualDraftUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.visualDraft)],
+        notice: { type: 'info', text: 'Đã làm lại chỉnh sửa trực quan.' },
+      });
+      return;
+    }
+
+    if (s.centerTab === 'code' && s.activeCodePath) {
+      const tab = s.openTabs.find((t) => t.relPath === s.activeCodePath);
+      if (tab && tab.redoStack.length > 0) {
+        s.redoCodeEdit(s.activeCodePath);
+        set({ notice: { type: 'info', text: `Đã làm lại thay đổi mã nguồn trong ${s.activeCodePath}` } });
+        return;
+      }
+    }
+
+    if (s.centerTab === 'text' && s.textDraftRedoStack.length > 0) {
+      const next = s.textDraftRedoStack[s.textDraftRedoStack.length - 1];
+      set({
+        textDrafts: next,
+        textDraftRedoStack: s.textDraftRedoStack.slice(0, -1),
+        textDraftUndoStack: [...s.textDraftUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.textDrafts)],
+        notice: { type: 'info', text: 'Đã làm lại bản nháp văn bản.' },
+      });
+      return;
+    }
+
+    if (s.centerTab === 'quiz' && s.quizDraftRedoStack.length > 0 && s.quizDraft) {
+      const next = s.quizDraftRedoStack[s.quizDraftRedoStack.length - 1];
+      set({
+        quizDraft: next,
+        quizDraftRedoStack: s.quizDraftRedoStack.slice(0, -1),
+        quizDraftUndoStack: [...s.quizDraftUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.quizDraft)],
+        notice: { type: 'info', text: 'Đã làm lại chỉnh sửa câu hỏi.' },
+      });
+      return;
+    }
+
+    if (s.centerTab === 'manifest' && s.manifestDraftRedoStack.length > 0 && s.manifestDraft) {
+      const next = s.manifestDraftRedoStack[s.manifestDraftRedoStack.length - 1];
+      set({
+        manifestDraft: next,
+        manifestDraftRedoStack: s.manifestDraftRedoStack.slice(0, -1),
+        manifestDraftUndoStack: [...s.manifestDraftUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.manifestDraft)],
+        notice: { type: 'info', text: 'Đã làm lại chỉnh sửa Manifest.' },
+      });
+      return;
+    }
+
+    if (s.activeProject.undoState?.canRedo) {
+      await s.redoWorkspace();
+    }
   },
 }));
 

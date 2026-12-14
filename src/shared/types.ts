@@ -394,4 +394,13 @@ export interface SlideContext {
   mediaItems: SlideMediaItem[];
 }
 
+export interface UndoStateSummary {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  undoLabel?: string;
+  redoLabel?: string;
+}
+
 export type AppLanguage = 'vi' | 'en';

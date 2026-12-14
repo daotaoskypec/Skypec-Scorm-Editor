@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Crop,
   Download,
   FileAudio,
   FileText,
@@ -18,6 +19,8 @@ import type { MediaAsset, QuizItem, QuizQuestionType } from '../../shared/types.
 import { flattenScos } from '../../core/manifest/manifestParser.ts';
 import { ConfirmDialog } from '../common/Modals.tsx';
 import { fetchJson, uploadFileSmart } from '../../shared/apiClient.ts';
+import { isCroppableRasterImagePath, resolveWorkspaceImagePath } from '../../core/media/imageCropMath.ts';
+import { ImageCropModal } from './ImageCropModal.tsx';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -229,6 +232,7 @@ export const MediaManagerPanel: React.FC = () => {
     referencedBy: string[];
   } | null>(null);
   const [deletingMedia, setDeletingMedia] = useState(false);
+  const [cropTargetPath, setCropTargetPath] = useState<string | null>(null);
 
   const imgInputRef = useRef<HTMLInputElement | null>(null);
   const voiceInputRef = useRef<HTMLInputElement | null>(null);
@@ -447,6 +451,16 @@ export const MediaManagerPanel: React.FC = () => {
               }}
             />
           </label>
+          {m.mediaType === 'image' && isCroppableRasterImagePath(m.filePath) && (
+            <button
+              type="button"
+              onClick={() => setCropTargetPath(m.filePath)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#006C99]/40 text-[#006C99] bg-[#E6F2F7]/70 hover:bg-[#D4E9F3] font-semibold cursor-pointer"
+            >
+              <Crop className="w-3.5 h-3.5" />
+              <span>Cắt ảnh</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setDeleteMediaPath({ filePath: m.filePath, referencedBy: m.referencedBy })}
@@ -775,6 +789,20 @@ export const MediaManagerPanel: React.FC = () => {
                               }}
                             />
                           </label>
+                          {m.kind === 'image' && (() => {
+                            const resolved = resolveWorkspaceImagePath(m.src, currentSlideContext?.filePath, proj.id) || m.src;
+                            if (!isCroppableRasterImagePath(resolved)) return null;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setCropTargetPath(resolved)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#006C99]/40 text-[#006C99] bg-[#E6F2F7]/70 hover:bg-[#D4E9F3] font-semibold cursor-pointer"
+                              >
+                                <Crop className="w-3.5 h-3.5" />
+                                <span>Cắt ảnh</span>
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() =>
@@ -795,6 +823,13 @@ export const MediaManagerPanel: React.FC = () => {
           </section>
         </div>
       )}
+
+      <ImageCropModal
+        open={Boolean(cropTargetPath)}
+        projectId={proj.id}
+        targetRelPath={cropTargetPath}
+        onClose={() => setCropTargetPath(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteMediaPath)}

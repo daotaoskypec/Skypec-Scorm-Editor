@@ -63,6 +63,15 @@ import {
   convertManifestToTarget,
 } from './src/core/converter/scormConverter.ts';
 import { ensureSeedFixtures } from './src/fixtures/fixtureGenerator.ts';
+import {
+  abortUndoCapture,
+  applyWorkspaceRedo,
+  applyWorkspaceUndo,
+  beginUndoCapture,
+  commitUndoCapture,
+  getUndoStatus,
+  type UndoCaptureContext,
+} from './src/core/editor/undoHistory.ts';
 import type { ParsedManifest, QuizItem, RuntimeLogEntry } from './src/shared/types.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -442,6 +451,7 @@ function loadFullProjectPayload(projectId: string) {
           })),
         }
       : null,
+    undoState: getUndoStatus(project.workspacePath),
   };
 }
 
@@ -806,10 +816,14 @@ async function startServer() {
     if (!relPath || typeof content !== 'string') {
       return res.status(400).json({ error: 'relPath and content are required' });
     }
+    let undoCapture: UndoCaptureContext | null = null;
     try {
       const target = resolveConfinedPath(proj.workspacePath, relPath);
+      undoCapture = beginUndoCapture(proj.workspacePath, [relPath]);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, content, 'utf8');
+      commitUndoCapture(undoCapture, `Lưu tệp ${relPath}`);
+      undoCapture = null;
       db.db
         .prepare(`INSERT INTO change_history (id, project_id, file_path, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
         .run(`chg-${Date.now()}`, proj.id, relPath, 'edit', 'Updated file content', new Date().toISOString());
@@ -825,6 +839,8 @@ async function startServer() {
       res.json(loadFullProjectPayload(proj.id));
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
     }
   });
 
@@ -838,6 +854,7 @@ async function startServer() {
       isDirectory?: boolean;
       content?: string;
     };
+    let undoCapture: UndoCaptureContext | null = null;
     try {
       const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
       if (!cleanRel) {
@@ -863,6 +880,9 @@ async function startServer() {
         }
       };
 
+      undoCapture = beginUndoCapture(proj.workspacePath, [cleanRel]);
+      let undoLabel = `Quản lý tệp (${cleanRel})`;
+
       if (action === 'create') {
         if (fs.existsSync(src)) {
           return res.status(400).json({ error: `Đường dẫn "${cleanRel}" đã tồn tại.` });
@@ -873,6 +893,7 @@ async function startServer() {
           fs.mkdirSync(path.dirname(src), { recursive: true });
           fs.writeFileSync(src, typeof content === 'string' ? content : '', 'utf8');
         }
+        undoLabel = `Tạo ${isDirectory ? 'thư mục' : 'tệp'} ${cleanRel}`;
       } else if (action === 'delete') {
         if (isManifestFile) {
           return res.status(400).json({ error: 'Không thể xóa tệp cấu trúc imsmanifest.xml.' });
@@ -887,6 +908,7 @@ async function startServer() {
         }
         fs.rmSync(src, { recursive: true, force: true });
         updateManifestXml(targetIsDir ? { deletedPrefixes: [cleanRel] } : { deletedPaths: [cleanRel] });
+        undoLabel = `Xóa ${cleanRel}`;
       } else if (action === 'rename') {
         if (isManifestFile) {
           return res.status(400).json({ error: 'Không thể đổi tên tệp cấu trúc imsmanifest.xml.' });
@@ -904,6 +926,7 @@ async function startServer() {
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.renameSync(src, dest);
         updateManifestXml({ renamedFrom: cleanRel, renamedTo: cleanNew, isDirectory: srcIsDir });
+        undoLabel = `Đổi tên ${cleanRel} → ${cleanNew}`;
       } else if (action === 'copy') {
         const cleanNew = String(newPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
         if (!cleanNew) return res.status(400).json({ error: 'Thiếu đường dẫn bản sao.' });
@@ -916,9 +939,13 @@ async function startServer() {
         }
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.cpSync(src, dest, { recursive: true });
+        undoLabel = `Nhân bản ${cleanRel}`;
       } else {
         return res.status(400).json({ error: 'Hành động quản lý tệp không hợp lệ.' });
       }
+
+      commitUndoCapture(undoCapture, undoLabel);
+      undoCapture = null;
 
       indexWorkspaceToDb({
         db,
@@ -931,11 +958,14 @@ async function startServer() {
       res.json(loadFullProjectPayload(proj.id));
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
     }
   });
 
   app.post('/api/projects/:id/files/upload', upload.single('file'), (req, res) => {
     let uploaded: ReturnType<typeof resolveRequestUploadFile> = null;
+    let undoCapture: UndoCaptureContext | null = null;
     try {
       const proj = db.getProjectRow(req.params.id);
       if (!proj) {
@@ -954,9 +984,12 @@ async function startServer() {
       const targetDir = String(req.body.targetDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
       const relPath = targetDir ? `${targetDir}/${originalName}` : originalName;
       const dest = resolveConfinedPath(proj.workspacePath, relPath);
+      undoCapture = beginUndoCapture(proj.workspacePath, [relPath]);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(uploaded.filePath, dest);
       registerFilesInManifest(proj, [relPath]);
+      commitUndoCapture(undoCapture, `Tải lên ${relPath}`);
+      undoCapture = null;
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -969,6 +1002,7 @@ async function startServer() {
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
     } finally {
+      abortUndoCapture(undoCapture);
       uploaded?.cleanup();
       safeUnlinkTemp(req.file?.path);
     }
@@ -977,6 +1011,7 @@ async function startServer() {
   app.post('/api/projects/:id/manifest/sync-files', (req, res) => {
     const proj = db.getProjectRow(req.params.id);
     if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+    let undoCapture: UndoCaptureContext | null = null;
     try {
       const manifestRel = proj.manifestPath || 'imsmanifest.xml';
       const target = resolveConfinedPath(proj.workspacePath, manifestRel);
@@ -987,7 +1022,10 @@ async function startServer() {
       const rawXml = fs.readFileSync(target, 'utf8');
       const nextXml = syncManifestFilesWithWorkspace(rawXml, manifestRel, files);
       if (nextXml !== rawXml) {
+        undoCapture = beginUndoCapture(proj.workspacePath, [manifestRel]);
         fs.writeFileSync(target, nextXml, 'utf8');
+        commitUndoCapture(undoCapture, 'Đồng bộ tệp vào Manifest');
+        undoCapture = null;
         indexWorkspaceToDb({
           db,
           projectId: proj.id,
@@ -1000,11 +1038,14 @@ async function startServer() {
       res.json({ ok: true, payload: loadFullProjectPayload(proj.id) });
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
     }
   });
 
   app.post('/api/projects/:id/media/replace', upload.single('file'), (req, res) => {
     let uploaded: ReturnType<typeof resolveRequestUploadFile> = null;
+    let undoCapture: UndoCaptureContext | null = null;
     try {
       const proj = db.getProjectRow(req.params.id);
       if (!proj) {
@@ -1018,8 +1059,11 @@ async function startServer() {
       }
       assertUploadFitsQuota(uploaded.size);
       const target = resolveConfinedPath(proj.workspacePath, targetRelPath);
+      undoCapture = beginUndoCapture(proj.workspacePath, [targetRelPath]);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.copyFileSync(uploaded.filePath, target);
+      commitUndoCapture(undoCapture, `Thay thế media ${targetRelPath}`);
+      undoCapture = null;
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -1032,6 +1076,7 @@ async function startServer() {
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
     } finally {
+      abortUndoCapture(undoCapture);
       uploaded?.cleanup();
       safeUnlinkTemp(req.file?.path);
     }
@@ -1041,12 +1086,16 @@ async function startServer() {
     const proj = db.getProjectRow(req.params.id);
     if (!proj) return res.status(404).json({ error: 'Project not found' });
     const { manifest, rawXml } = req.body as { manifest?: ParsedManifest; rawXml?: string };
+    let undoCapture: UndoCaptureContext | null = null;
     try {
       const xmlOut = rawXml ? rawXml : manifest ? serializeUpdatedManifest(manifest) : '';
       if (!xmlOut) return res.status(400).json({ error: 'No manifest data provided' });
       parseImsManifest(xmlOut); // Validate XML safety & parseability before writing
       const target = resolveConfinedPath(proj.workspacePath, proj.manifestPath || 'imsmanifest.xml');
+      undoCapture = beginUndoCapture(proj.workspacePath, [proj.manifestPath || 'imsmanifest.xml']);
       fs.writeFileSync(target, xmlOut, 'utf8');
+      commitUndoCapture(undoCapture, 'Cập nhật imsmanifest.xml');
+      undoCapture = null;
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -1058,6 +1107,8 @@ async function startServer() {
       res.json(loadFullProjectPayload(proj.id));
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
     }
   });
 
@@ -1067,7 +1118,9 @@ async function startServer() {
     const { edits } = req.body as {
       edits: Array<{ filePath: string; selector: string; originalText: string; newText: string }>;
     };
+    let undoCapture: UndoCaptureContext | null = null;
     try {
+      undoCapture = beginUndoCapture(proj.workspacePath);
       const byFile = new Map<string, Array<{ selector: string; originalText: string; newText: string }>>();
       for (const e of edits || []) {
         if (!byFile.has(e.filePath)) byFile.set(e.filePath, []);
@@ -1192,6 +1245,11 @@ async function startServer() {
         );
       }
 
+      if (undoCapture) {
+        commitUndoCapture(undoCapture, `Chỉnh sửa văn bản (${(edits || []).length} mục)`);
+        undoCapture = null;
+      }
+
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -1203,6 +1261,8 @@ async function startServer() {
       res.json({ payload: loadFullProjectPayload(proj.id), warnings });
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
     }
   });
 
@@ -1316,6 +1376,7 @@ async function startServer() {
       slideKey?: string;
       patch: Parameters<typeof applyVisualPatchToHtml>[1] & { newSelector?: string };
     };
+    let undoCapture: UndoCaptureContext | null = null;
     try {
       const cleanHtmlPath = (filePath || 'index.html').split('?')[0];
       const target = resolveConfinedPath(proj.workspacePath, cleanHtmlPath);
@@ -1324,6 +1385,16 @@ async function startServer() {
       const effectiveSlideKey = slideKey || `page:${cleanHtmlPath}`;
       const isDynamicSlide = effectiveSlideKey.startsWith('slide:');
       const action = patch.action || 'update';
+      const actionLabelMap: Record<string, string> = {
+        update: 'Cập nhật phần tử',
+        insert: 'Chèn phần tử mới',
+        duplicate: 'Nhân bản phần tử',
+        delete: 'Xóa phần tử',
+        moveUp: 'Di chuyển phần tử lên',
+        moveDown: 'Di chuyển phần tử xuống',
+      };
+      const visualUndoLabel = `Trực quan: ${actionLabelMap[action] || action}`;
+      undoCapture = beginUndoCapture(proj.workspacePath, [cleanHtmlPath]);
       const generatedDuplicateId = action === 'duplicate' ? `ins-${crypto.randomUUID().slice(0, 8)}` : undefined;
 
       // For static HTML pages and static #welcome sections inside HTML files, patch HTML directly first
@@ -1402,6 +1473,10 @@ async function startServer() {
               store ?? loadSlideOverrides(proj.workspacePath, proj.manifestPath),
               cleanHtmlPath
             );
+          }
+          if (undoCapture) {
+            commitUndoCapture(undoCapture, visualUndoLabel);
+            undoCapture = null;
           }
           indexWorkspaceToDb({
             db,
@@ -1550,6 +1625,10 @@ async function startServer() {
       }
 
       if (appliedOverride || dynamicDataUpdatedFiles.length > 0) {
+        if (undoCapture) {
+          commitUndoCapture(undoCapture, visualUndoLabel);
+          undoCapture = null;
+        }
         indexWorkspaceToDb({
           db,
           projectId: proj.id,
@@ -1578,11 +1657,14 @@ async function startServer() {
       });
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
     }
   });
 
   app.post('/api/projects/:id/slide-media/upload', upload.single('file'), (req, res) => {
     let uploaded: ReturnType<typeof resolveRequestUploadFile> = null;
+    let undoCapture: UndoCaptureContext | null = null;
     try {
       const proj = db.getProjectRow(req.params.id);
       if (!proj) {
@@ -1609,8 +1691,11 @@ async function startServer() {
           return res.status(400).json({ error: 'Thiếu đường dẫn tệp cần thay thế.' });
         }
         const target = resolveConfinedPath(proj.workspacePath, targetRelPath);
+        undoCapture = beginUndoCapture(proj.workspacePath, [targetRelPath]);
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.copyFileSync(uploaded.filePath, target);
+        commitUndoCapture(undoCapture, `Thay thế media trên slide (${targetRelPath})`);
+        undoCapture = null;
         indexWorkspaceToDb({
           db,
           projectId: proj.id,
@@ -1627,6 +1712,8 @@ async function startServer() {
         });
         return;
       }
+
+      undoCapture = beginUndoCapture(proj.workspacePath);
 
       const rawBase = path.basename(originalName, ext).replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'media';
       const safeFileName = `${Date.now()}-${rawBase}${ext}`;
@@ -1711,6 +1798,11 @@ async function startServer() {
         persistSlideOverrides(proj, store, filePath, [newRelPath]);
       }
 
+      if (undoCapture) {
+        commitUndoCapture(undoCapture, `Chèn media lên slide (${originalName})`);
+        undoCapture = null;
+      }
+
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -1731,6 +1823,7 @@ async function startServer() {
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
     } finally {
+      abortUndoCapture(undoCapture);
       uploaded?.cleanup();
       safeUnlinkTemp(req.file?.path);
     }
@@ -1744,6 +1837,7 @@ async function startServer() {
       items: QuizItem[];
       settings?: { masteryScore?: number; maxAttempts?: number; timeLimitSec?: number };
     };
+    let undoCapture: UndoCaptureContext | null = null;
     try {
       const target = resolveConfinedPath(proj.workspacePath, filePath);
       const ext = path.extname(filePath).toLowerCase();
@@ -1752,6 +1846,7 @@ async function startServer() {
       if (!saved.saved) {
         return res.status(400).json({ error: 'Tệp bài kiểm tra không chứa cấu trúc JSON/JS có thể ghi trực tiếp.' });
       }
+      undoCapture = beginUndoCapture(proj.workspacePath);
       fs.writeFileSync(target, saved.updatedContent, 'utf8');
 
       // Mirror matching-ID quiz edits into sibling course/quiz files (e.g. quiz-20.json <-> course-data.js)
@@ -1774,6 +1869,9 @@ async function startServer() {
         }
       }
 
+      commitUndoCapture(undoCapture, `Cập nhật câu hỏi (${filePath})`);
+      undoCapture = null;
+
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -1785,12 +1883,15 @@ async function startServer() {
       res.json(loadFullProjectPayload(proj.id));
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
     }
   });
 
   app.post('/api/projects/:id/quiz/create', (req, res) => {
     const proj = db.getProjectRow(req.params.id);
     if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+    let undoCapture: UndoCaptureContext | null = null;
     try {
       const manifestDir = getManifestDir(proj.manifestPath);
       const requestedPath = String((req.body as { filePath?: string })?.filePath || 'data/quiz-questions.json')
@@ -1820,9 +1921,12 @@ async function startServer() {
           },
         ],
       };
+      undoCapture = beginUndoCapture(proj.workspacePath);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, JSON.stringify(starter, null, 2), 'utf8');
       registerFilesInManifest(proj, [relPath]);
+      commitUndoCapture(undoCapture, `Tạo ngân hàng câu hỏi ${relPath}`);
+      undoCapture = null;
       indexWorkspaceToDb({
         db,
         projectId: proj.id,
@@ -1834,13 +1938,17 @@ async function startServer() {
       res.json(loadFullProjectPayload(proj.id));
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
     }
   });
 
   app.post('/api/projects/:id/auto-repair', (req, res) => {
     let proj = db.getProjectRow(req.params.id);
     if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án' });
+    let undoCapture: UndoCaptureContext | null = null;
     try {
+      undoCapture = beginUndoCapture(proj.workspacePath);
       const changedFiles: string[] = [];
       // Flatten nested manifest first if present
       if (proj.nestedManifestWarning && proj.manifestPath.includes('/')) {
@@ -1900,9 +2008,13 @@ async function startServer() {
           throw e;
         }
       }
+      commitUndoCapture(undoCapture, 'Tự động sửa lỗi SCORM');
+      undoCapture = null;
       res.json({ changes: changedFiles, warnings: plan.warnings, payload: loadFullProjectPayload(proj.id) });
     } catch (e) {
       res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
     }
   });
 
@@ -1939,20 +2051,30 @@ async function startServer() {
     if (!proj.nestedManifestWarning || !proj.manifestPath.includes('/')) {
       return res.json({ payload: loadFullProjectPayload(proj.id) });
     }
-    const prefixDir = path.dirname(resolveConfinedPath(proj.workspacePath, proj.manifestPath));
-    const tempDir = proj.workspacePath + '_flatten_tmp';
-    fs.cpSync(prefixDir, tempDir, { recursive: true });
-    fs.rmSync(proj.workspacePath, { recursive: true, force: true });
-    fs.renameSync(tempDir, proj.workspacePath);
-    indexWorkspaceToDb({
-      db,
-      projectId: proj.id,
-      name: proj.name,
-      workspacePath: proj.workspacePath,
-      backupZipPath: proj.backupZipPath,
-      sourceType: proj.sourceType,
-    });
-    res.json({ payload: loadFullProjectPayload(proj.id) });
+    let undoCapture: UndoCaptureContext | null = null;
+    try {
+      undoCapture = beginUndoCapture(proj.workspacePath);
+      const prefixDir = path.dirname(resolveConfinedPath(proj.workspacePath, proj.manifestPath));
+      const tempDir = proj.workspacePath + '_flatten_tmp';
+      fs.cpSync(prefixDir, tempDir, { recursive: true });
+      fs.rmSync(proj.workspacePath, { recursive: true, force: true });
+      fs.renameSync(tempDir, proj.workspacePath);
+      commitUndoCapture(undoCapture, 'Sửa manifest lồng thư mục');
+      undoCapture = null;
+      indexWorkspaceToDb({
+        db,
+        projectId: proj.id,
+        name: proj.name,
+        workspacePath: proj.workspacePath,
+        backupZipPath: proj.backupZipPath,
+        sourceType: proj.sourceType,
+      });
+      res.json({ payload: loadFullProjectPayload(proj.id) });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
+    }
   });
 
   app.post('/api/projects/:id/convert/analyze', (req, res) => {
@@ -2081,20 +2203,80 @@ async function startServer() {
     if (!target || !fs.existsSync(target.snapshotDir)) {
       return res.status(404).json({ error: 'Snapshot not found' });
     }
+    let undoCapture: UndoCaptureContext | null = null;
     try {
-    const snapshot = safeSnapshotPath(path.join(path.dirname(proj.workspacePath), "snapshots"), target.snapshotDir);
-    restoreSnapshotSafely(snapshot, proj.workspacePath, () => {
-    indexWorkspaceToDb({
-      db,
-      projectId: proj.id,
-      name: proj.name,
-      workspacePath: proj.workspacePath,
-      backupZipPath: proj.backupZipPath,
-      sourceType: proj.sourceType,
-    });
-    });
-    res.json(loadFullProjectPayload(proj.id));
-    } catch(e) { res.status(500).json({error:(e as Error).message}); }
+      undoCapture = beginUndoCapture(proj.workspacePath);
+      const snapshot = safeSnapshotPath(path.join(path.dirname(proj.workspacePath), "snapshots"), target.snapshotDir);
+      restoreSnapshotSafely(snapshot, proj.workspacePath, () => {
+        indexWorkspaceToDb({
+          db,
+          projectId: proj.id,
+          name: proj.name,
+          workspacePath: proj.workspacePath,
+          backupZipPath: proj.backupZipPath,
+          sourceType: proj.sourceType,
+        });
+      });
+      commitUndoCapture(undoCapture, `Khôi phục phiên bản (${target.label})`);
+      undoCapture = null;
+      res.json(loadFullProjectPayload(proj.id));
+    } catch (e) {
+      res.status(500).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
+    }
+  });
+
+  app.post('/api/projects/:id/undo', (req, res) => {
+    const proj = db.getProjectRow(req.params.id);
+    if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+    try {
+      const result = applyWorkspaceUndo(proj.workspacePath);
+      if (result.applied) {
+        indexWorkspaceToDb({
+          db,
+          projectId: proj.id,
+          name: proj.name,
+          workspacePath: proj.workspacePath,
+          backupZipPath: proj.backupZipPath,
+          sourceType: proj.sourceType,
+        });
+      }
+      res.json({
+        ok: true,
+        undone: result.applied,
+        label: result.label,
+        payload: loadFullProjectPayload(proj.id),
+      });
+    } catch (e) {
+      res.status(500).json({ error: (e as Error).message });
+    }
+  });
+
+  app.post('/api/projects/:id/redo', (req, res) => {
+    const proj = db.getProjectRow(req.params.id);
+    if (!proj) return res.status(404).json({ error: 'Không tìm thấy dự án.' });
+    try {
+      const result = applyWorkspaceRedo(proj.workspacePath);
+      if (result.applied) {
+        indexWorkspaceToDb({
+          db,
+          projectId: proj.id,
+          name: proj.name,
+          workspacePath: proj.workspacePath,
+          backupZipPath: proj.backupZipPath,
+          sourceType: proj.sourceType,
+        });
+      }
+      res.json({
+        ok: true,
+        redone: result.applied,
+        label: result.label,
+        payload: loadFullProjectPayload(proj.id),
+      });
+    } catch (e) {
+      res.status(500).json({ error: (e as Error).message });
+    }
   });
 
   app.get('/api/projects/:id/runtime', (req, res) => {
@@ -2454,13 +2636,32 @@ async function startServer() {
         var m = allMedia[i];
         var s = (m.getAttribute("src") || "").split("?")[0];
         if (s === targetRaw || resolveSandboxPath(s) === targetRaw) {
-          m.setAttribute("src", targetRaw + "?v=" + bust);
+          m.setAttribute("src", s + "?v=" + bust);
           if (m.load) try { m.load(); } catch (e) {}
         }
       }
       scheduleSlideContext();
     }
   });
+  document.addEventListener("keydown", function (ev) {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+    var key = (ev.key || "").toLowerCase();
+    if (key !== "z" && key !== "y") return;
+    var tgt = ev.target;
+    if (tgt && tgt.tagName) {
+      var tag = tgt.tagName.toUpperCase();
+      if (tag === "TEXTAREA" || tag === "SELECT" || tgt.isContentEditable) return;
+      if (tag === "INPUT") {
+        var inpType = String(tgt.type || "text").toLowerCase();
+        if (["text", "search", "url", "email", "number", "password", "tel"].indexOf(inpType) !== -1) return;
+      }
+    }
+    ev.preventDefault();
+    var action = (key === "y" || (key === "z" && ev.shiftKey)) ? "redo" : "undo";
+    try {
+      window.parent.postMessage({ type: "SCORM_STUDIO_HOTKEY", action: action }, "*");
+    } catch (e) {}
+  }, true);
   ${
     isVisual
       ? `
@@ -2469,6 +2670,7 @@ async function startServer() {
   var bypassVisualTrap = false;
   var lastHighlight = null;
   var selectedEl = null;
+  var selectedOrigInlineMap = {};
   var overlayEl = null;
   var dragBarEl = null;
   var dragState = null;
@@ -2646,6 +2848,13 @@ async function startServer() {
       moved: false,
       styles: {}
     };
+    var dragTrackKeys = ["position", "left", "top", "right", "bottom", "width", "height", "display", "boxSizing", "margin"];
+    for (var dtk = 0; dtk < dragTrackKeys.length; dtk++) {
+      var dk = dragTrackKeys[dtk];
+      if (selectedOrigInlineMap[dk] === undefined) {
+        selectedOrigInlineMap[dk] = el.style[dk] || "";
+      }
+    }
     if (captureTarget && typeof captureTarget.setPointerCapture === "function") {
       try { captureTarget.setPointerCapture(e.pointerId); } catch (_) {}
     }
@@ -2751,6 +2960,7 @@ async function startServer() {
       finishDrag(true);
     }
     selectedEl = el;
+    selectedOrigInlineMap = {};
     clearHoverOutline();
     syncOverlayPosition();
     var cs = window.getComputedStyle(el);
@@ -3146,7 +3356,8 @@ async function startServer() {
     if (ev.data.type !== "SCORM_VISUAL_PREVIEW" || !selectedEl) return;
     var p = ev.data.payload || {};
     if (dragState || p.selector !== buildDomSelectorSafe(selectedEl)) return;
-    if (typeof p.textContent !== "string" && !p.buttonAction && !Object.keys(p.styles || {}).length) return;
+    var revertKeys = Array.isArray(p.revertStyleKeys) ? p.revertStyleKeys : [];
+    if (typeof p.textContent !== "string" && !p.buttonAction && !Object.keys(p.styles || {}).length && revertKeys.length === 0) return;
     if (typeof p.textContent === "string" && !hasBlockChildren(selectedEl)) {
       selectedEl.textContent = p.textContent;
     }
@@ -3157,34 +3368,30 @@ async function startServer() {
         try { selectedEl.setAttribute("data-studio-action", JSON.stringify(p.buttonAction)); } catch (e) {}
       }
     }
+    for (var rki = 0; rki < revertKeys.length; rki++) {
+      var rk = revertKeys[rki];
+      if (Object.prototype.hasOwnProperty.call(selectedOrigInlineMap, rk)) {
+        selectedEl.style[rk] = selectedOrigInlineMap[rk];
+      } else {
+        selectedEl.style[rk] = "";
+      }
+    }
     var st = p.styles || {};
-    if (st.color) selectedEl.style.color = st.color;
-    if (st.backgroundColor) selectedEl.style.backgroundColor = st.backgroundColor;
-    if (st.fontSize) selectedEl.style.fontSize = st.fontSize;
-    if (st.opacity !== undefined) selectedEl.style.opacity = st.opacity;
-    if (st.letterSpacing !== undefined) selectedEl.style.letterSpacing = st.letterSpacing;
-    if (st.lineHeight !== undefined) selectedEl.style.lineHeight = st.lineHeight;
-    if (st.borderColor !== undefined) selectedEl.style.borderColor = st.borderColor;
-    if (st.borderWidth !== undefined) selectedEl.style.borderWidth = st.borderWidth;
-    if (st.borderStyle !== undefined) selectedEl.style.borderStyle = st.borderStyle;
-    if (st.boxShadow !== undefined) selectedEl.style.boxShadow = st.boxShadow;
-    if (st.fontFamily) selectedEl.style.fontFamily = st.fontFamily;
-    if (st.textAlign) selectedEl.style.textAlign = st.textAlign;
-    if (st.fontWeight) selectedEl.style.fontWeight = st.fontWeight;
-    if (st.fontStyle) selectedEl.style.fontStyle = st.fontStyle;
-    if (st.textDecoration) selectedEl.style.textDecoration = st.textDecoration;
-    if (st.position) selectedEl.style.position = st.position;
-    if (st.left !== undefined && st.left !== "") selectedEl.style.left = st.left;
-    if (st.top !== undefined && st.top !== "") selectedEl.style.top = st.top;
-    if (st.right !== undefined && st.right !== "") selectedEl.style.right = st.right;
-    if (st.bottom !== undefined && st.bottom !== "") selectedEl.style.bottom = st.bottom;
-    if (st.width !== undefined && st.width !== "") selectedEl.style.width = st.width;
-    if (st.height !== undefined && st.height !== "") selectedEl.style.height = st.height;
-    if (st.zIndex !== undefined && st.zIndex !== "") selectedEl.style.zIndex = st.zIndex;
-    if (st.borderRadius !== undefined && st.borderRadius !== "") selectedEl.style.borderRadius = st.borderRadius;
-    if (st.padding !== undefined && st.padding !== "") selectedEl.style.padding = st.padding;
-    if (st.display !== undefined && st.display !== "") selectedEl.style.display = st.display;
-    if (st.boxSizing !== undefined && st.boxSizing !== "") selectedEl.style.boxSizing = st.boxSizing;
+    var previewKeys = [
+      "color", "backgroundColor", "fontSize", "opacity", "letterSpacing", "lineHeight",
+      "borderColor", "borderWidth", "borderStyle", "boxShadow", "fontFamily", "textAlign",
+      "fontWeight", "fontStyle", "textDecoration", "position", "left", "top", "right",
+      "bottom", "width", "height", "zIndex", "borderRadius", "padding", "display", "boxSizing"
+    ];
+    for (var pki = 0; pki < previewKeys.length; pki++) {
+      var pk = previewKeys[pki];
+      if (st[pk] !== undefined && st[pk] !== "") {
+        if (selectedOrigInlineMap[pk] === undefined) {
+          selectedOrigInlineMap[pk] = selectedEl.style[pk] || "";
+        }
+        selectedEl.style[pk] = st[pk];
+      }
+    }
     var pvInfo = detectCurrentSlideInfo();
     if (pvInfo.slideKey && window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.upsertTransform) {
       window.__SCORM_STUDIO_OVERRIDES__.upsertTransform(pvInfo.slideKey, buildDomSelectorSafe(selectedEl), p);

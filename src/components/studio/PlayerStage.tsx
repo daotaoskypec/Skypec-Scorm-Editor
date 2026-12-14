@@ -5,6 +5,7 @@ import {
   Bold,
   ChevronLeft,
   ChevronRight,
+  Crop,
   FileAudio,
   Film,
   Hand,
@@ -34,6 +35,8 @@ import { Scorm2004Engine } from '../../core/runtime/scorm2004/Scorm2004Engine.ts
 import { SequencingEngine } from '../../core/sequencing/SequencingEngine.ts';
 import { flattenScos } from '../../core/manifest/manifestParser.ts';
 import { fetchJson, parseJsonResponse, uploadFileSmart } from '../../shared/apiClient.ts';
+import { isCroppableRasterImagePath, resolveWorkspaceImagePath } from '../../core/media/imageCropMath.ts';
+import { ImageCropModal } from './ImageCropModal.tsx';
 
 export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> = ({
   visualMode = false,
@@ -62,6 +65,9 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     visualSelection,
     visualFilePath,
     visualDraft,
+    visualDraftUndoStack,
+    visualDraftRedoStack,
+    visualOriginalText,
     visualInteractionMode,
     currentSlideContext,
     setVisualSelection,
@@ -85,7 +91,14 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
   const [apiReady, setApiReady] = useState(false);
   const [insertingSlideItem, setInsertingSlideItem] = useState(false);
   const [savingVisual, setSavingVisual] = useState(false);
+  const [cropTargetPath, setCropTargetPath] = useState<string | null>(null);
   const quickDomBusyRef = useRef(false);
+  const prevPreviewRef = useRef<{
+    selector?: string;
+    changedStyles: Record<string, string>;
+    textModified: boolean;
+    actionModified: boolean;
+  } | null>(null);
 
   const manifest = activeProject?.manifest ?? null;
   const scos = useMemo(() => (manifest ? flattenScos(manifest.organizations) : []), [manifest]);
@@ -288,6 +301,12 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
         if (scos.length > 1) {
           handleSeqNav(ev.data.direction === 'prev' ? 'previous' : 'continue');
         }
+      } else if (ev.data?.type === 'SCORM_STUDIO_HOTKEY') {
+        if (ev.data.action === 'undo') {
+          void useStudioStore.getState().performUndo();
+        } else if (ev.data.action === 'redo') {
+          void useStudioStore.getState().performRedo();
+        }
       }
     };
     window.addEventListener('message', handler);
@@ -325,20 +344,82 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
 
   // Live preview visual formatting/text/transform/buttonAction edits inside the Visual Editor iframe
   useEffect(() => {
-    if (!visualMode || !visualDraft || !iframeRef.current?.contentWindow) return;
+    if (!visualMode || !visualDraft || !visualSelection || !iframeRef.current?.contentWindow) {
+      prevPreviewRef.current = null;
+      return;
+    }
+
+    const totalDraftHistory = visualDraftUndoStack.length + visualDraftRedoStack.length;
+    const isDirty = isVisualDraftDirty(visualDraft);
+
+    // When commitVisualDraft finishes, it resets changedStyles & stacks without reloading the iframe.
+    // Do not send revertStyleKeys in that case so saved styles remain visible in the iframe.
+    if (totalDraftHistory === 0 && !isDirty) {
+      prevPreviewRef.current = {
+        selector: visualSelection.selector,
+        changedStyles: {},
+        textModified: false,
+        actionModified: false,
+      };
+      return;
+    }
+
+    const prev = prevPreviewRef.current;
+    const sameSelector = Boolean(prev && prev.selector === visualSelection.selector);
+    const prevKeys = sameSelector && prev ? Object.keys(prev.changedStyles) : [];
+    const currKeys = new Set(Object.keys(visualDraft.changedStyles));
+    const revertStyleKeys = prevKeys.filter((k) => !currKeys.has(k));
+    const revertedText = Boolean(sameSelector && prev && prev.textModified && !visualDraft.textModified);
+    const revertedAction = Boolean(sameSelector && prev && prev.actionModified && !visualDraft.actionModified);
+
+    prevPreviewRef.current = {
+      selector: visualSelection.selector,
+      changedStyles: { ...visualDraft.changedStyles },
+      textModified: visualDraft.textModified,
+      actionModified: visualDraft.actionModified,
+    };
+
+    const nextTextContent = visualDraft.textModified
+      ? visualDraft.textContent
+      : revertedText
+      ? visualOriginalText
+      : undefined;
+    const nextButtonAction = visualDraft.actionModified
+      ? visualDraft.buttonAction
+      : revertedAction
+      ? visualSelection.buttonAction ?? { type: 'none' }
+      : undefined;
+
+    if (
+      nextTextContent === undefined &&
+      nextButtonAction === undefined &&
+      Object.keys(visualDraft.changedStyles).length === 0 &&
+      revertStyleKeys.length === 0
+    ) {
+      return;
+    }
+
     iframeRef.current.contentWindow.postMessage(
       {
         type: 'SCORM_VISUAL_PREVIEW',
         payload: {
-          selector: visualSelection?.selector,
-          textContent: visualDraft.textModified ? visualDraft.textContent : undefined,
-          ...(visualDraft.actionModified ? { buttonAction: visualDraft.buttonAction } : {}),
+          selector: visualSelection.selector,
+          textContent: nextTextContent,
+          ...(nextButtonAction ? { buttonAction: nextButtonAction } : {}),
           styles: { ...visualDraft.changedStyles },
+          ...(revertStyleKeys.length > 0 ? { revertStyleKeys } : {}),
         },
       },
       '*'
     );
-  }, [visualMode, visualDraft, visualSelection?.selector]);
+  }, [
+    visualMode,
+    visualDraft,
+    visualDraftUndoStack.length,
+    visualDraftRedoStack.length,
+    visualSelection,
+    visualOriginalText,
+  ]);
 
   if (!activeProject) return null;
   const proj = activeProject.project;
@@ -1044,6 +1125,26 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
 
           {visualSelection && (
             <div className="flex items-center gap-1">
+              {visualSelection.tagName === 'img' && (() => {
+                const imgRelPath = resolveWorkspaceImagePath(
+                  visualSelection.attributes?.src,
+                  visualFilePath || currentSlideContext?.filePath,
+                  proj.id
+                );
+                if (!imgRelPath || !isCroppableRasterImagePath(imgRelPath)) return null;
+                return (
+                  <button
+                    type="button"
+                    data-testid="visual-toolbar-crop-btn"
+                    title="Cắt & chỉnh khung hình ảnh"
+                    onClick={() => setCropTargetPath(imgRelPath)}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded bg-[#006C99] hover:bg-[#00587D] text-white font-semibold cursor-pointer"
+                  >
+                    <Crop className="w-4 h-4" />
+                    <span>Cắt ảnh</span>
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 disabled={visualSelection.canMoveUp === false}
@@ -1137,6 +1238,13 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
           </div>
         )}
       </div>
+
+      <ImageCropModal
+        open={Boolean(cropTargetPath)}
+        projectId={proj.id}
+        targetRelPath={cropTargetPath}
+        onClose={() => setCropTargetPath(null)}
+      />
     </div>
   );
 };
