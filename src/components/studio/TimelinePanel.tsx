@@ -1,0 +1,931 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Box,
+  Clock,
+  Eye,
+  EyeOff,
+  Film,
+  Heading,
+  Image as ImageIcon,
+  Lock,
+  MousePointer,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  SkipBack,
+  SkipForward,
+  Square,
+  Type,
+  Unlock,
+  Volume2,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { useStudioStore } from '../../store/useStudioStore.ts';
+import type { TimelineItemKind, TimelineTrackItem } from '../../shared/types.ts';
+import {
+  clampSlideDurationSec,
+  clampTimelineTrack,
+  formatTimelineTime,
+  roundTimelineSec,
+} from '../../core/editor/timelineEngine.ts';
+import { ExportButton } from '../common/ExportButton.tsx';
+
+function TrackKindIcon({ kind }: { kind: TimelineItemKind }) {
+  const cls = 'w-3.5 h-3.5 shrink-0';
+  switch (kind) {
+    case 'heading':
+      return <Heading className={`${cls} text-[#006C99]`} />;
+    case 'image':
+      return <ImageIcon className={`${cls} text-[#0284C7]`} />;
+    case 'audio':
+      return <Volume2 className={`${cls} text-[#0F766E]`} />;
+    case 'video':
+      return <Film className={`${cls} text-[#6D28D9]`} />;
+    case 'button':
+      return <MousePointer className={`${cls} text-[#B45309]`} />;
+    case 'shape':
+      return <Square className={`${cls} text-[#BE123C]`} />;
+    case 'text':
+      return <Type className={`${cls} text-[#334155] dark:text-slate-300`} />;
+    default:
+      return <Box className={`${cls} text-[#475569] dark:text-slate-400`} />;
+  }
+}
+
+function barPaletteForKind(kind: TimelineItemKind, selected: boolean): string {
+  switch (kind) {
+    case 'audio':
+      return selected
+        ? 'bg-[#0F766E] border-[#EECD2B] text-white'
+        : 'bg-[#0D9488]/85 border-[#0F766E] text-white';
+    case 'video':
+      return selected
+        ? 'bg-[#5B21B6] border-[#EECD2B] text-white'
+        : 'bg-[#7C3AED]/85 border-[#5B21B6] text-white';
+    case 'image':
+      return selected
+        ? 'bg-[#0369A1] border-[#EECD2B] text-white'
+        : 'bg-[#0284C7]/85 border-[#0369A1] text-white';
+    case 'button':
+      return selected
+        ? 'bg-[#B45309] border-[#EECD2B] text-white'
+        : 'bg-[#D97706]/85 border-[#B45309] text-white';
+    case 'shape':
+      return selected
+        ? 'bg-[#9F1239] border-[#EECD2B] text-white'
+        : 'bg-[#E11D48]/80 border-[#9F1239] text-white';
+    default:
+      return selected
+        ? 'bg-[#00587D] border-[#EECD2B] text-white'
+        : 'bg-[#006C99]/85 border-[#004F70] text-white';
+  }
+}
+
+export const TimelinePanel: React.FC = () => {
+  const {
+    activeProject,
+    centerTab,
+    setCenterTab,
+    visualSelection,
+    timelineDraft,
+    timelineDirty,
+    timelinePlayheadSec,
+    timelinePlaying,
+    timelineStrictPreview,
+    timelineZoomPx,
+    timelineUndoStack,
+    setTimelinePlayheadSec,
+    setTimelinePlaying,
+    setTimelineStrictPreview,
+    setTimelineZoomPx,
+    updateTimelineDraft,
+    resetTimelineDraft,
+    saveTimelineDraft,
+  } = useStudioStore();
+
+  const [selectedSelector, setSelectedSelector] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const rulerScrollRef = useRef<HTMLDivElement | null>(null);
+  const dragCtxRef = useRef<{
+    mode: 'playhead' | 'move' | 'resize-left' | 'resize-right';
+    selector?: string;
+    startClientX: number;
+    origStart: number;
+    origDur: number;
+  } | null>(null);
+
+  // Sync track selection whenever user clicks an element inside the Visual canvas
+  useEffect(() => {
+    if (visualSelection?.selector) {
+      setSelectedSelector(visualSelection.selector);
+    }
+  }, [visualSelection?.selector]);
+
+  // Smooth ActivePresenter-like playback ticker driving the playhead and Visual stage preview
+  useEffect(() => {
+    if (!timelinePlaying) return;
+    let rafId = 0;
+    let lastMs = performance.now();
+
+    const tick = (nowMs: number) => {
+      const dt = Math.min(0.1, Math.max(0, (nowMs - lastMs) / 1000));
+      lastMs = nowMs;
+      const st = useStudioStore.getState();
+      const dur = st.timelineDraft?.config.durationSec ?? 10;
+      const next = st.timelinePlayheadSec + dt;
+      if (next >= dur) {
+        st.setTimelinePlayheadSec(dur);
+        st.setTimelinePlaying(false);
+        return;
+      }
+      st.setTimelinePlayheadSec(next);
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [timelinePlaying]);
+
+  // Pointer drag/resize listeners for playhead scrubbing & clip bar adjustments
+  useEffect(() => {
+    const onMove = (ev: PointerEvent) => {
+      const drag = dragCtxRef.current;
+      if (!drag) return;
+      const st = useStudioStore.getState();
+      const draft = st.timelineDraft;
+      if (!draft) return;
+      const slideDur = draft.config.durationSec;
+      const zoom = st.timelineZoomPx;
+
+      if (drag.mode === 'playhead') {
+        const lane = rulerScrollRef.current;
+        if (!lane) return;
+        const rect = lane.getBoundingClientRect();
+        const x = ev.clientX - rect.left + lane.scrollLeft;
+        st.setTimelinePlayheadSec(Math.max(0, Math.min(slideDur, x / zoom)));
+        return;
+      }
+
+      if (!drag.selector) return;
+      const dxSec = (ev.clientX - drag.startClientX) / zoom;
+      const snap = (v: number) => Math.round(v * 10) / 10;
+
+      if (drag.mode === 'move') {
+        const maxStart = Math.max(0, slideDur - drag.origDur);
+        const nextStart = Math.max(0, Math.min(maxStart, snap(drag.origStart + dxSec)));
+        st.updateTimelineDraft(
+          (prev) => ({
+            ...prev,
+            tracks: prev.tracks.map((t) =>
+              t.selector === drag.selector ? { ...t, startSec: nextStart } : t
+            ),
+          }),
+          { sig: `move:${drag.selector}` }
+        );
+      } else if (drag.mode === 'resize-right') {
+        const maxDur = Math.max(0.3, slideDur - drag.origStart);
+        const nextDur = Math.max(0.3, Math.min(maxDur, snap(drag.origDur + dxSec)));
+        st.updateTimelineDraft(
+          (prev) => ({
+            ...prev,
+            tracks: prev.tracks.map((t) =>
+              t.selector === drag.selector ? { ...t, durationSec: nextDur } : t
+            ),
+          }),
+          { sig: `resize-r:${drag.selector}` }
+        );
+      } else if (drag.mode === 'resize-left') {
+        const origEnd = drag.origStart + drag.origDur;
+        const maxStart = Math.max(0, origEnd - 0.3);
+        const nextStart = Math.max(0, Math.min(maxStart, snap(drag.origStart + dxSec)));
+        const nextDur = Math.max(0.3, roundTimelineSec(origEnd - nextStart));
+        st.updateTimelineDraft(
+          (prev) => ({
+            ...prev,
+            tracks: prev.tracks.map((t) =>
+              t.selector === drag.selector
+                ? { ...t, startSec: nextStart, durationSec: nextDur }
+                : t
+            ),
+          }),
+          { sig: `resize-l:${drag.selector}` }
+        );
+      }
+    };
+
+    const onUp = () => {
+      dragCtxRef.current = null;
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  const draft = timelineDraft;
+  const durationSec = draft?.config.durationSec ?? 10;
+  const tracks = draft?.tracks ?? [];
+  const selectedTrack: TimelineTrackItem | null = useMemo(
+    () => tracks.find((t) => t.selector === selectedSelector) ?? tracks[0] ?? null,
+    [tracks, selectedSelector]
+  );
+
+  // Ruler ticks spaced cleanly according to zoom level
+  const tickStepSec = timelineZoomPx < 36 ? 2 : timelineZoomPx < 70 ? 1 : 0.5;
+  const ticks = useMemo(() => {
+    const out: number[] = [];
+    for (let t = 0; t <= durationSec + 0.001; t += tickStepSec) {
+      out.push(Math.round(t * 10) / 10);
+    }
+    return out;
+  }, [durationSec, tickStepSec]);
+
+  if (!activeProject) return null;
+  const proj = activeProject.project;
+
+  const trackCanvasWidthPx = Math.max(480, Math.ceil(durationSec * timelineZoomPx) + 48);
+  const playheadPx = Math.round(timelinePlayheadSec * timelineZoomPx);
+
+  const selectTrackRow = (selector: string) => {
+    setSelectedSelector(selector);
+    window.dispatchEvent(new CustomEvent('scorm-timeline-select', { detail: { selector } }));
+  };
+
+  const handleTogglePlay = () => {
+    if (centerTab !== 'visual') {
+      setCenterTab('visual');
+    }
+    if (!timelinePlaying && timelinePlayheadSec >= durationSec - 0.05) {
+      setTimelinePlayheadSec(0);
+    }
+    setTimelinePlaying(!timelinePlaying);
+  };
+
+  const handleTrackNumericChange = (
+    selector: string,
+    field: 'startSec' | 'durationSec' | 'fadeInSec' | 'fadeOutSec',
+    rawVal: string
+  ) => {
+    const num = Number(rawVal);
+    if (!Number.isFinite(num)) return;
+    updateTimelineDraft(
+      (prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((tr) =>
+          tr.selector === selector
+            ? clampTimelineTrack({ ...tr, [field]: num }, prev.config.durationSec)
+            : tr
+        ),
+      }),
+      { sig: `num:${selector}:${field}` }
+    );
+  };
+
+  const handleSave = async () => {
+    if (saving || !draft) return;
+    setSaving(true);
+    try {
+      await saveTimelineDraft();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="timeline-panel"
+      className="h-full flex flex-col bg-[var(--skypec-surface)] text-xs select-none"
+    >
+      {/* Top Transport, Slide Duration & SCORM Video Actions Bar */}
+      <div className="px-3 py-1.5 bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Transport */}
+          <div className="inline-flex items-center gap-1 border border-[var(--skypec-border)] rounded bg-[var(--skypec-surface)] p-0.5">
+            <button
+              type="button"
+              data-testid="timeline-play-btn"
+              onClick={handleTogglePlay}
+              disabled={!draft || tracks.length === 0}
+              aria-label={timelinePlaying ? 'Tạm dừng dòng thời gian' : 'Phát xem trước dòng thời gian'}
+              title={timelinePlaying ? 'Tạm dừng' : 'Phát xem trước slide như video'}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-semibold whitespace-nowrap cursor-pointer disabled:opacity-40 ${
+                timelinePlaying
+                  ? 'bg-[#E11D48] text-white'
+                  : 'bg-[#006C99] text-white hover:bg-[#00587D]'
+              }`}
+            >
+              {timelinePlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              <span>{timelinePlaying ? 'Tạm dừng' : 'Phát'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTimelinePlaying(false);
+                setTimelinePlayheadSec(0);
+              }}
+              aria-label="Về đầu 0.0 giây"
+              title="Về mốc 00:00.0"
+              className="p-1 rounded hover:bg-black/5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTimelinePlaying(false);
+                setTimelinePlayheadSec(timelinePlayheadSec - 0.5);
+              }}
+              aria-label="Lùi 0.5 giây"
+              title="Lùi 0.5s"
+              className="p-1 rounded hover:bg-black/5 cursor-pointer"
+            >
+              <SkipBack className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTimelinePlaying(false);
+                setTimelinePlayheadSec(timelinePlayheadSec + 0.5);
+              }}
+              aria-label="Tiến 0.5 giây"
+              title="Tiến 0.5s"
+              className="p-1 rounded hover:bg-black/5 cursor-pointer"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <span
+            data-testid="timeline-time-readout"
+            className="px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] font-mono font-semibold tabular-nums whitespace-nowrap text-[var(--skypec-ink)]"
+          >
+            {formatTimelineTime(timelinePlayheadSec)} / {formatTimelineTime(durationSec)}
+          </span>
+
+          {/* Slide total duration */}
+          <label className="inline-flex items-center gap-1 whitespace-nowrap">
+            <Clock className="w-3.5 h-3.5 text-[var(--skypec-ink-muted)]" />
+            <span className="text-[var(--skypec-ink-muted)]">Slide (s):</span>
+            <input
+              type="number"
+              min={1}
+              max={600}
+              step={0.5}
+              data-testid="timeline-duration-input"
+              value={durationSec}
+              disabled={!draft}
+              onChange={(e) => {
+                const nextDur = clampSlideDurationSec(e.target.value);
+                updateTimelineDraft(
+                  (prev) => ({
+                    ...prev,
+                    config: { ...prev.config, durationSec: nextDur },
+                  }),
+                  { sig: 'slide-duration' }
+                );
+              }}
+              className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums text-right"
+            />
+          </label>
+
+          {/* Zoom controls */}
+          <div className="inline-flex items-center gap-0.5 border border-[var(--skypec-border)] rounded bg-[var(--skypec-surface)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setTimelineZoomPx(timelineZoomPx - 12)}
+              aria-label="Thu nhỏ thước thời gian"
+              title="Thu nhỏ"
+              className="p-1 rounded hover:bg-black/5 cursor-pointer"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="px-1 font-mono text-[11px] tabular-nums whitespace-nowrap">
+              {timelineZoomPx}px/s
+            </span>
+            <button
+              type="button"
+              onClick={() => setTimelineZoomPx(timelineZoomPx + 12)}
+              aria-label="Phóng to thước thời gian"
+              title="Phóng to"
+              className="p-1 rounded hover:bg-black/5 cursor-pointer"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Video-like SCORM behavior toggles & Export */}
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={Boolean(draft?.config.autoPlay ?? true)}
+              disabled={!draft}
+              onChange={(e) =>
+                updateTimelineDraft(
+                  (prev) => ({
+                    ...prev,
+                    config: { ...prev.config, autoPlay: e.target.checked },
+                  }),
+                  { immediateUndo: true }
+                )
+              }
+            />
+            <span>Phát tự động</span>
+          </label>
+          <label className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={Boolean(draft?.config.showPlayerBar ?? true)}
+              disabled={!draft}
+              onChange={(e) =>
+                updateTimelineDraft(
+                  (prev) => ({
+                    ...prev,
+                    config: { ...prev.config, showPlayerBar: e.target.checked },
+                  }),
+                  { immediateUndo: true }
+                )
+              }
+            />
+            <span>Thanh Video</span>
+          </label>
+          <label className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={Boolean(draft?.config.autoAdvance ?? false)}
+              disabled={!draft}
+              onChange={(e) =>
+                updateTimelineDraft(
+                  (prev) => ({
+                    ...prev,
+                    config: { ...prev.config, autoAdvance: e.target.checked },
+                  }),
+                  { immediateUndo: true }
+                )
+              }
+            />
+            <span>Tự chuyển slide</span>
+          </label>
+          <label
+            className="inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            title="Ẩn hoàn toàn đối tượng ngoài khoảng thời gian khi kéo Playhead để kiểm tra chính xác"
+          >
+            <input
+              type="checkbox"
+              checked={timelineStrictPreview}
+              onChange={(e) => setTimelineStrictPreview(e.target.checked)}
+            />
+            <span>Xem khớp mốc</span>
+          </label>
+
+          {timelineDirty && (
+            <button
+              type="button"
+              onClick={resetTimelineDraft}
+              title={timelineUndoStack.length > 0 ? 'Khôi phục về bản đã lưu' : 'Hủy thay đổi'}
+              className="px-2 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 whitespace-nowrap cursor-pointer"
+            >
+              Hoàn lại
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="timeline-save-btn"
+            disabled={!draft || saving}
+            onClick={handleSave}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-semibold whitespace-nowrap cursor-pointer disabled:opacity-40 ${
+              timelineDirty
+                ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
+                : 'bg-[#006C99] hover:bg-[#00587D] text-white'
+            }`}
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{saving ? 'Đang lưu...' : timelineDirty ? 'Lưu Dòng thời gian*' : 'Lưu Dòng thời gian'}</span>
+          </button>
+
+          <ExportButton
+            projectId={proj.id}
+            label="Xuất SCORM Video"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0F766E] hover:bg-[#0D625B] text-white font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
+          />
+        </div>
+      </div>
+
+      {/* Selected Track Precision Strip (ActivePresenter-style properties) */}
+      <div className="px-3 py-1 bg-[var(--skypec-surface)] border-b border-[var(--skypec-border)] flex flex-wrap items-center gap-3 text-[11px] shrink-0">
+        {selectedTrack ? (
+          <>
+            <div className="inline-flex items-center gap-1.5 font-semibold text-[#006C99] max-w-[220px] truncate">
+              <TrackKindIcon kind={selectedTrack.kind} />
+              <span className="truncate">{selectedTrack.label}</span>
+            </div>
+            <label className="inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="text-[var(--skypec-ink-muted)]">Bắt đầu (s):</span>
+              <input
+                type="number"
+                min={0}
+                max={Math.max(0, roundTimelineSec(durationSec - 0.3))}
+                step={0.1}
+                data-testid="timeline-track-start-input"
+                disabled={selectedTrack.locked}
+                value={selectedTrack.startSec}
+                onChange={(e) => handleTrackNumericChange(selectedTrack.selector, 'startSec', e.target.value)}
+                className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums text-right disabled:opacity-50"
+              />
+            </label>
+            <label className="inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="text-[var(--skypec-ink-muted)]">Thời lượng (s):</span>
+              <input
+                type="number"
+                min={0.3}
+                max={durationSec}
+                step={0.1}
+                data-testid="timeline-track-duration-input"
+                disabled={selectedTrack.locked}
+                value={selectedTrack.durationSec}
+                onChange={(e) => handleTrackNumericChange(selectedTrack.selector, 'durationSec', e.target.value)}
+                className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums text-right disabled:opacity-50"
+              />
+            </label>
+            <label className="inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="text-[var(--skypec-ink-muted)]">Hiện dần (s):</span>
+              <input
+                type="number"
+                min={0}
+                max={selectedTrack.durationSec}
+                step={0.1}
+                disabled={selectedTrack.locked}
+                value={selectedTrack.fadeInSec}
+                onChange={(e) => handleTrackNumericChange(selectedTrack.selector, 'fadeInSec', e.target.value)}
+                className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums text-right disabled:opacity-50"
+              />
+            </label>
+            <label className="inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="text-[var(--skypec-ink-muted)]">Ẩn dần (s):</span>
+              <input
+                type="number"
+                min={0}
+                max={selectedTrack.durationSec}
+                step={0.1}
+                disabled={selectedTrack.locked}
+                value={selectedTrack.fadeOutSec}
+                onChange={(e) => handleTrackNumericChange(selectedTrack.selector, 'fadeOutSec', e.target.value)}
+                className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums text-right disabled:opacity-50"
+              />
+            </label>
+            <button
+              type="button"
+              disabled={selectedTrack.locked}
+              onClick={() => handleTrackNumericChange(selectedTrack.selector, 'startSec', String(timelinePlayheadSec))}
+              className="px-2 py-0.5 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[#006C99] font-medium whitespace-nowrap cursor-pointer disabled:opacity-40"
+            >
+              Đặt bắt đầu tại Playhead
+            </button>
+            <button
+              type="button"
+              disabled={selectedTrack.locked}
+              onClick={() =>
+                handleTrackNumericChange(
+                  selectedTrack.selector,
+                  'durationSec',
+                  String(Math.max(0.3, roundTimelineSec(durationSec - selectedTrack.startSec)))
+                )
+              }
+              className="px-2 py-0.5 rounded border border-[var(--skypec-border)] hover:bg-black/5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+            >
+              Tới cuối slide
+            </button>
+          </>
+        ) : (
+          <span className="text-[var(--skypec-ink-muted)]">
+            {centerTab === 'visual'
+              ? 'Đang quét các đối tượng trên slide hiện tại…'
+              : 'Mở tab "Trực quan" để đồng bộ và chỉnh mốc thời gian cho từng đối tượng trên slide.'}
+          </span>
+        )}
+      </div>
+
+      {/* Main Split Timeline (Left Track Tree + Right Ruler & Interactive Clip Bars) */}
+      {!draft || tracks.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-2 p-4 text-center text-[var(--skypec-ink-muted)]">
+          <p>
+            {centerTab === 'visual'
+              ? 'Slide hiện tại chưa có phần tử hiển thị nào để xếp dòng thời gian.'
+              : 'Chuyển sang tab "Trực quan" để tự động nhận diện tiêu đề, hình ảnh, âm thanh, video và nút bấm lên Dòng thời gian.'}
+          </p>
+          <div className="flex items-center gap-2">
+            {centerTab !== 'visual' && (
+              <button
+                type="button"
+                onClick={() => setCenterTab('visual')}
+                className="px-3 py-1 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
+              >
+                Mở Trình sửa Trực quan
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('scorm-timeline-rescan'))}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Quét lại đối tượng</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto overflow-x-hidden flex bg-[var(--skypec-canvas)]">
+          {/* Left Sticky Track Headers Column */}
+          <div className="w-[248px] shrink-0 border-r border-[var(--skypec-border)] bg-[var(--skypec-surface)] flex flex-col">
+            <div className="h-[28px] px-2.5 border-b border-[var(--skypec-border)] bg-[var(--skypec-canvas)] flex items-center justify-between sticky top-0 z-20 text-[11px] font-semibold text-[var(--skypec-ink-muted)]">
+              <span className="truncate">ĐỐI TƯỢNG ({tracks.length})</span>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('scorm-timeline-rescan'))}
+                aria-label="Quét lại danh sách đối tượng trên slide"
+                title="Quét lại đối tượng trên slide"
+                className="p-1 rounded hover:bg-black/5 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+              </button>
+            </div>
+            {tracks.map((tr) => {
+              const isSelected = selectedTrack?.selector === tr.selector;
+              return (
+                <div
+                  key={tr.selector}
+                  data-testid="timeline-track-row"
+                  onClick={() => selectTrackRow(tr.selector)}
+                  className={`h-[30px] px-2 border-b border-[var(--skypec-border)] flex items-center justify-between gap-1.5 cursor-pointer transition-colors ${
+                    isSelected
+                      ? 'bg-[#E6F2F7] dark:bg-[#0C3347]'
+                      : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.03]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <TrackKindIcon kind={tr.kind} />
+                    <span
+                      className={`truncate text-[11px] font-medium ${
+                        tr.hidden ? 'line-through opacity-50' : ''
+                      }`}
+                      title={tr.label}
+                    >
+                      {tr.label}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      aria-label={tr.hidden ? `Hiện ${tr.label}` : `Ẩn ${tr.label}`}
+                      title={tr.hidden ? 'Đang ẩn — bấm để hiện' : 'Đang hiện — bấm để ẩn'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateTimelineDraft(
+                          (prev) => ({
+                            ...prev,
+                            tracks: prev.tracks.map((x) =>
+                              x.selector === tr.selector ? { ...x, hidden: !x.hidden } : x
+                            ),
+                          }),
+                          { immediateUndo: true }
+                        );
+                      }}
+                      className={`p-1 rounded hover:bg-black/10 cursor-pointer ${
+                        tr.hidden ? 'text-[#B91C1C]' : 'text-[var(--skypec-ink-muted)]'
+                      }`}
+                    >
+                      {tr.hidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={tr.locked ? `Mở khóa ${tr.label}` : `Khóa ${tr.label}`}
+                      title={tr.locked ? 'Đang khóa mốc thời gian' : 'Khóa mốc thời gian'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateTimelineDraft(
+                          (prev) => ({
+                            ...prev,
+                            tracks: prev.tracks.map((x) =>
+                              x.selector === tr.selector ? { ...x, locked: !x.locked } : x
+                            ),
+                          }),
+                          { immediateUndo: true }
+                        );
+                      }}
+                      className={`p-1 rounded hover:bg-black/10 cursor-pointer ${
+                        tr.locked ? 'text-[#B45309]' : 'text-[var(--skypec-ink-muted)]'
+                      }`}
+                    >
+                      {tr.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Right Scrollable Time Ruler + Bars Canvas */}
+          <div ref={rulerScrollRef} className="flex-1 overflow-x-auto relative bg-[var(--skypec-canvas)]">
+            <div style={{ minWidth: `${trackCanvasWidthPx}px` }} className="relative w-full min-h-full">
+              {/* Post-duration shaded boundary (ActivePresenter style) */}
+              <div
+                style={{ left: `${Math.round(durationSec * timelineZoomPx)}px` }}
+                className="absolute top-[28px] right-0 bottom-0 bg-black/[0.04] dark:bg-white/[0.03] pointer-events-none z-0"
+              />
+
+              {/* Time Ruler */}
+              <div
+                data-testid="timeline-ruler"
+                onPointerDown={(ev) => {
+                  const lane = rulerScrollRef.current;
+                  if (!lane) return;
+                  setTimelinePlaying(false);
+                  const rect = lane.getBoundingClientRect();
+                  const x = ev.clientX - rect.left + lane.scrollLeft;
+                  setTimelinePlayheadSec(Math.max(0, Math.min(durationSec, x / timelineZoomPx)));
+                  dragCtxRef.current = {
+                    mode: 'playhead',
+                    startClientX: ev.clientX,
+                    origStart: 0,
+                    origDur: 0,
+                  };
+                }}
+                className="h-[28px] border-b border-[var(--skypec-border)] bg-[var(--skypec-canvas)] sticky top-0 z-20 cursor-pointer relative"
+              >
+                {ticks.map((sec) => {
+                  const x = Math.round(sec * timelineZoomPx);
+                  const isMajor = Math.abs(sec - Math.round(sec)) < 0.01;
+                  return (
+                    <div
+                      key={sec}
+                      style={{ left: `${x}px` }}
+                      className="absolute top-0 bottom-0 pointer-events-none"
+                    >
+                      <div
+                        className={`w-px ${
+                          isMajor ? 'h-3 mt-[15px] bg-[var(--skypec-ink-muted)]/60' : 'h-1.5 mt-[21px] bg-[var(--skypec-border)]'
+                        }`}
+                      />
+                      {isMajor && (
+                        <span className="absolute top-0.5 left-1 text-[10px] font-mono tabular-nums text-[var(--skypec-ink-muted)] whitespace-nowrap">
+                          {sec}s
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+                {/* Slide End Boundary Marker */}
+                <div
+                  style={{ left: `${Math.round(durationSec * timelineZoomPx)}px` }}
+                  className="absolute top-0 bottom-0 w-0.5 bg-[#006C99]/50 pointer-events-none"
+                />
+              </div>
+
+              {/* Track Lanes */}
+              <div className="relative">
+                {/* Vertical Gridlines */}
+                {ticks
+                  .filter((sec) => Math.abs(sec - Math.round(sec)) < 0.01)
+                  .map((sec) => (
+                    <div
+                      key={`grid-${sec}`}
+                      style={{ left: `${Math.round(sec * timelineZoomPx)}px` }}
+                      className="absolute top-0 bottom-0 w-px bg-[var(--skypec-border)]/45 pointer-events-none"
+                    />
+                  ))}
+
+                {tracks.map((tr) => {
+                  const isSelected = selectedTrack?.selector === tr.selector;
+                  const leftPx = Math.round(tr.startSec * timelineZoomPx);
+                  const widthPx = Math.max(16, Math.round(tr.durationSec * timelineZoomPx));
+                  const fadeInPx = Math.min(widthPx / 2, Math.round(tr.fadeInSec * timelineZoomPx));
+                  const fadeOutPx = Math.min(widthPx / 2, Math.round(tr.fadeOutSec * timelineZoomPx));
+                  const palette = barPaletteForKind(tr.kind, isSelected);
+
+                  return (
+                    <div
+                      key={`lane-${tr.selector}`}
+                      onClick={() => selectTrackRow(tr.selector)}
+                      className={`h-[30px] border-b border-[var(--skypec-border)] relative ${
+                        isSelected ? 'bg-[#E6F2F7]/50 dark:bg-[#0C3347]/40' : ''
+                      }`}
+                    >
+                      <div
+                        data-testid="timeline-clip-bar"
+                        style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
+                        onPointerDown={(ev) => {
+                          ev.stopPropagation();
+                          selectTrackRow(tr.selector);
+                          if (tr.locked) return;
+                          dragCtxRef.current = {
+                            mode: 'move',
+                            selector: tr.selector,
+                            startClientX: ev.clientX,
+                            origStart: tr.startSec,
+                            origDur: tr.durationSec,
+                          };
+                        }}
+                        title={`${tr.label} (${tr.startSec}s → ${roundTimelineSec(tr.startSec + tr.durationSec)}s)`}
+                        className={`absolute top-[4px] bottom-[4px] rounded border overflow-hidden flex items-center px-2 text-[11px] font-medium shadow-xs ${palette} ${
+                          tr.locked ? 'cursor-not-allowed opacity-75' : 'cursor-grab active:cursor-grabbing'
+                        } ${tr.hidden ? 'opacity-40 border-dashed' : ''} ${
+                          isSelected ? 'ring-1 ring-[#EECD2B]' : ''
+                        }`}
+                      >
+                        {/* Fade-in visual triangle ramp */}
+                        {fadeInPx > 2 && (
+                          <svg
+                            width={fadeInPx}
+                            height="100%"
+                            viewBox={`0 0 ${fadeInPx} 20`}
+                            preserveAspectRatio="none"
+                            className="absolute left-0 top-0 bottom-0 pointer-events-none opacity-35"
+                          >
+                            <polygon points={`0,0 ${fadeInPx},0 0,20`} fill="#000000" />
+                          </svg>
+                        )}
+                        {/* Fade-out visual triangle ramp */}
+                        {fadeOutPx > 2 && (
+                          <svg
+                            width={fadeOutPx}
+                            height="100%"
+                            viewBox={`0 0 ${fadeOutPx} 20`}
+                            preserveAspectRatio="none"
+                            className="absolute right-0 top-0 bottom-0 pointer-events-none opacity-35"
+                          >
+                            <polygon points={`0,0 ${fadeOutPx},0 ${fadeOutPx},20`} fill="#000000" />
+                          </svg>
+                        )}
+
+                        {/* Left resize handle */}
+                        {!tr.locked && (
+                          <div
+                            data-testid="timeline-handle-left"
+                            onPointerDown={(ev) => {
+                              ev.stopPropagation();
+                              selectTrackRow(tr.selector);
+                              dragCtxRef.current = {
+                                mode: 'resize-left',
+                                selector: tr.selector,
+                                startClientX: ev.clientX,
+                                origStart: tr.startSec,
+                                origDur: tr.durationSec,
+                              };
+                            }}
+                            className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-white/40 z-10"
+                          />
+                        )}
+
+                        <span className="relative z-0 truncate pointer-events-none">
+                          {tr.label}
+                        </span>
+
+                        {/* Right resize handle */}
+                        {!tr.locked && (
+                          <div
+                            data-testid="timeline-handle-right"
+                            onPointerDown={(ev) => {
+                              ev.stopPropagation();
+                              selectTrackRow(tr.selector);
+                              dragCtxRef.current = {
+                                mode: 'resize-right',
+                                selector: tr.selector,
+                                startClientX: ev.clientX,
+                                origStart: tr.startSec,
+                                origDur: tr.durationSec,
+                              };
+                            }}
+                            className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-white/40 z-10"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Continuous Playhead Line across Ruler + Track Lanes */}
+              <div
+                style={{ left: `${playheadPx}px` }}
+                className="absolute top-0 bottom-0 w-0.5 bg-[#E11D48] pointer-events-none z-30"
+              >
+                <div className="w-2.5 h-2.5 -ml-[4px] bg-[#E11D48] rotate-45 -mt-0.5 rounded-[1px]" />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

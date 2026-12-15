@@ -11,6 +11,7 @@ import type {
   QuizItem,
   RuntimeLogEntry,
   SlideContext,
+  SlideTimelineData,
   TextSegment,
   UndoStateSummary,
   ValidationReport,
@@ -18,6 +19,11 @@ import type {
   VisualElementSelection,
 } from '../shared/types.ts';
 import { fetchJson, parseJsonResponse } from '../shared/apiClient.ts';
+import {
+  clampSlideDurationSec,
+  clampTimelineTrack,
+  normalizeSlideTimelineConfig,
+} from '../core/editor/timelineEngine.ts';
 
 export type CenterTab =
   | 'player'
@@ -31,7 +37,7 @@ export type CenterTab =
 
 export type LeftTab = 'explorer' | 'outline' | 'text' | 'media' | 'quiz';
 export type RightTab = 'properties' | 'slide_media' | 'simulator' | 'versions' | 'ai';
-export type BottomTab = 'runtime' | 'problems' | 'console';
+export type BottomTab = 'timeline' | 'runtime' | 'problems' | 'console';
 
 export interface ActiveProjectData {
   project: ProjectSummary;
@@ -149,6 +155,8 @@ let lastQuizPushAt = 0;
 let lastQuizPushSig = '';
 let lastManifestPushAt = 0;
 let lastManifestPushSig = '';
+let lastTimelinePushAt = 0;
+let lastTimelinePushSig = '';
 
 function cloneDeep<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
@@ -231,6 +239,17 @@ interface StudioState {
   currentSlideContext: SlideContext | null;
   replayEffectNonce: number;
 
+  // ActivePresenter-style Bottom Timeline
+  timelineContext: SlideTimelineData | null;
+  timelineDraft: SlideTimelineData | null;
+  timelineDirty: boolean;
+  timelineUndoStack: SlideTimelineData[];
+  timelineRedoStack: SlideTimelineData[];
+  timelinePlayheadSec: number;
+  timelinePlaying: boolean;
+  timelineStrictPreview: boolean;
+  timelineZoomPx: number;
+
   // Toast/Status notice
   notice: { type: 'info' | 'success' | 'error'; text: string } | null;
 
@@ -301,6 +320,18 @@ interface StudioState {
   setCurrentSlideContext: (ctx: SlideContext | null) => void;
   triggerReplayEffect: () => void;
 
+  setTimelineContext: (ctx: SlideTimelineData | null) => void;
+  updateTimelineDraft: (
+    updater: (prev: SlideTimelineData) => SlideTimelineData,
+    opts?: { sig?: string; immediateUndo?: boolean }
+  ) => void;
+  resetTimelineDraft: () => void;
+  setTimelinePlayheadSec: (sec: number) => void;
+  setTimelinePlaying: (playing: boolean) => void;
+  setTimelineStrictPreview: (strict: boolean) => void;
+  setTimelineZoomPx: (px: number) => void;
+  saveTimelineDraft: (opts?: { silent?: boolean }) => Promise<{ ok: boolean; savedCount: number; error?: string }>;
+
   commitVisualDraft: (opts?: {
     snapshot?: VisualCommitSnapshot;
     silent?: boolean;
@@ -363,6 +394,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   visualInteractionMode: 'select',
   currentSlideContext: null,
   replayEffectNonce: 0,
+  timelineContext: null,
+  timelineDraft: null,
+  timelineDirty: false,
+  timelineUndoStack: [],
+  timelineRedoStack: [],
+  timelinePlayheadSec: 0,
+  timelinePlaying: false,
+  timelineStrictPreview: false,
+  timelineZoomPx: 56,
   notice: null,
 
   setLanguage: (language) => set({ language }),
@@ -384,6 +424,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         void get().selectCodeTab(s.activeCodePath);
       }
     }
+    const enterVisualPatch =
+      nextTab === 'visual' && s.centerTab !== 'visual' && s.bottomTab === 'runtime'
+        ? { bottomTab: 'timeline' as BottomTab, bottomOpen: true }
+        : nextTab !== 'visual'
+        ? { timelinePlaying: false }
+        : {};
     if (
       s.centerTab === 'visual' &&
       nextTab !== 'visual' &&
@@ -401,11 +447,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         slideKey: s.currentSlideContext?.slideKey,
         draft: JSON.parse(JSON.stringify(s.visualDraft)),
       };
-      set({ centerTab: nextTab });
+      set({ centerTab: nextTab, ...enterVisualPatch });
       void get().commitVisualDraft({ snapshot, silent: true });
       return;
     }
-    set({ centerTab: nextTab });
+    set({ centerTab: nextTab, ...enterVisualPatch });
   },
   setRightTab: (rightTab) => set({ rightTab }),
   setBottomTab: (bottomTab) => set({ bottomTab, bottomOpen: true }),
@@ -481,6 +527,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         visualDraftRedoStack: [],
         visualOriginalText: '',
         currentSlideContext: null,
+        timelineContext: null,
+        timelineDraft: null,
+        timelineDirty: false,
+        timelineUndoStack: [],
+        timelineRedoStack: [],
+        timelinePlayheadSec: 0,
+        timelinePlaying: false,
       }));
     } catch (e) {
       set({ loadingProject: false, notice: { type: 'error', text: (e as Error).message } });
@@ -507,6 +560,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       visualDraftRedoStack: [],
       visualOriginalText: '',
       currentSlideContext: null,
+      timelineContext: null,
+      timelineDraft: null,
+      timelineDirty: false,
+      timelineUndoStack: [],
+      timelineRedoStack: [],
+      timelinePlayheadSec: 0,
+      timelinePlaying: false,
     });
     get().fetchProjects();
   },
@@ -550,7 +610,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         visualDraftUndoStack: [],
         visualDraftRedoStack: [],
         visualOriginalText: '',
-        ...(opts?.clearTabs ? { visualFilePath: null, currentSlideContext: null } : {}),
+        timelineDirty: false,
+        timelineUndoStack: [],
+        timelineRedoStack: [],
+        timelinePlaying: false,
+        ...(opts?.clearTabs ? { visualFilePath: null, currentSlideContext: null, timelineContext: null, timelineDraft: null } : {}),
         playerKey: s.playerKey + 1,
         visualKey: s.visualKey + 1,
       };
@@ -1270,6 +1334,169 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setVisualOriginalText: (visualOriginalText) => set({ visualOriginalText }),
   triggerReplayEffect: () => set((s) => ({ replayEffectNonce: s.replayEffectNonce + 1 })),
 
+  setTimelineContext: (ctx) =>
+    set((s) => {
+      if (!ctx) {
+        return {
+          timelineContext: null,
+          ...(s.timelineDirty ? {} : { timelineDraft: null }),
+        };
+      }
+      const normCfg = normalizeSlideTimelineConfig(ctx.config);
+      const normCtx: SlideTimelineData = {
+        slideKey: ctx.slideKey,
+        filePath: ctx.filePath,
+        config: normCfg,
+        tracks: ctx.tracks.map((tr) => clampTimelineTrack(tr, normCfg.durationSec)),
+      };
+      const sameSlide =
+        s.timelineDraft &&
+        s.timelineDraft.slideKey === normCtx.slideKey &&
+        s.timelineDraft.filePath === normCtx.filePath;
+      if (sameSlide && s.timelineDirty && s.timelineDraft) {
+        // Keep edited timings on matching selectors while appending any newly discovered elements
+        const existingBySel = new Map(s.timelineDraft.tracks.map((t) => [t.selector, t]));
+        const mergedTracks = normCtx.tracks.map((t) => existingBySel.get(t.selector) ?? t);
+        return {
+          timelineContext: normCtx,
+          timelineDraft: {
+            ...s.timelineDraft,
+            tracks: mergedTracks,
+          },
+        };
+      }
+      return {
+        timelineContext: normCtx,
+        timelineDraft: cloneDeep(normCtx),
+        timelineDirty: false,
+        timelineUndoStack: [],
+        timelineRedoStack: [],
+        ...(sameSlide ? {} : { timelinePlayheadSec: 0, timelinePlaying: false }),
+      };
+    }),
+
+  updateTimelineDraft: (updater, opts) =>
+    set((s) => {
+      if (!s.timelineDraft) return {};
+      const nextRaw = updater(cloneDeep(s.timelineDraft));
+      const normCfg = normalizeSlideTimelineConfig(nextRaw.config);
+      const nextDraft: SlideTimelineData = {
+        ...nextRaw,
+        config: normCfg,
+        tracks: nextRaw.tracks.map((tr) => clampTimelineTrack(tr, normCfg.durationSec)),
+      };
+      const now = Date.now();
+      const sig = opts?.sig || 'tl';
+      const shouldPush =
+        Boolean(opts?.immediateUndo) || now - lastTimelinePushAt > 450 || lastTimelinePushSig !== sig;
+      lastTimelinePushAt = now;
+      lastTimelinePushSig = sig;
+      return {
+        timelineDraft: nextDraft,
+        timelineDirty: true,
+        timelinePlayheadSec: Math.max(0, Math.min(normCfg.durationSec, s.timelinePlayheadSec)),
+        ...(shouldPush
+          ? {
+              timelineUndoStack: [
+                ...s.timelineUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)),
+                cloneDeep(s.timelineDraft),
+              ],
+              timelineRedoStack: [],
+            }
+          : { timelineRedoStack: [] }),
+      };
+    }),
+
+  resetTimelineDraft: () =>
+    set((s) => ({
+      timelineDraft: s.timelineContext ? cloneDeep(s.timelineContext) : null,
+      timelineDirty: false,
+      timelineUndoStack: [],
+      timelineRedoStack: [],
+      timelinePlaying: false,
+      timelinePlayheadSec: 0,
+    })),
+
+  setTimelinePlayheadSec: (sec) =>
+    set((s) => {
+      const maxDur = s.timelineDraft?.config.durationSec ?? s.timelineContext?.config.durationSec ?? 10;
+      const clamped = Math.max(0, Math.min(maxDur, Number.isFinite(sec) ? sec : 0));
+      return { timelinePlayheadSec: Math.round(clamped * 100) / 100 };
+    }),
+
+  setTimelinePlaying: (timelinePlaying) => set({ timelinePlaying }),
+  setTimelineStrictPreview: (timelineStrictPreview) => set({ timelineStrictPreview }),
+  setTimelineZoomPx: (px) =>
+    set({ timelineZoomPx: Math.max(24, Math.min(140, Math.round(px))) }),
+
+  saveTimelineDraft: async (opts) => {
+    const s = get();
+    const ap = s.activeProject;
+    const draft = s.timelineDraft;
+    if (!ap || !draft) return { ok: true, savedCount: 0 };
+    if (opts?.silent && !s.timelineDirty) return { ok: true, savedCount: 0 };
+
+    try {
+      const data = await fetchJson<{
+        ok: boolean;
+        sourceType?: string;
+        config: SlideTimelineData['config'];
+        tracks: SlideTimelineData['tracks'];
+        payload: ActiveProjectData;
+      }>(
+        `/api/projects/${ap.project.id}/timeline`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filePath: draft.filePath,
+            slideKey: draft.slideKey,
+            config: draft.config,
+            tracks: draft.tracks,
+          }),
+        },
+        'Lỗi lưu Dòng thời gian'
+      );
+
+      const savedNorm: SlideTimelineData = {
+        slideKey: draft.slideKey,
+        filePath: draft.filePath,
+        config: normalizeSlideTimelineConfig(data.config || draft.config),
+        tracks: (data.tracks || draft.tracks).map((tr) =>
+          clampTimelineTrack(tr, clampSlideDurationSec((data.config || draft.config).durationSec))
+        ),
+      };
+
+      set((curr) => ({
+        activeProject: data.payload,
+        timelineContext: savedNorm,
+        timelineDraft: cloneDeep(savedNorm),
+        timelineDirty: false,
+        timelineUndoStack: [],
+        timelineRedoStack: [],
+        openTabs: curr.openTabs.map((t) =>
+          t.content === t.savedContent ? { ...t, stale: true } : t
+        ),
+        playerKey: curr.playerKey + 1,
+        ...(!opts?.silent
+          ? {
+              notice: {
+                type: 'success' as const,
+                text: 'Đã lưu Dòng thời gian — Chạy thử & Xuất SCORM Video sẽ phát tự động theo mốc thời gian.',
+              },
+            }
+          : {}),
+      }));
+      return { ok: true, savedCount: 1 };
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (!opts?.silent) {
+        set({ notice: { type: 'error', text: msg } });
+      }
+      return { ok: false, savedCount: 0, error: msg };
+    }
+  },
+
   setCurrentSlideContext: (currentSlideContext) => {
     const s = get();
     const slideChanged = s.currentSlideContext?.slideKey !== currentSlideContext?.slideKey;
@@ -1480,6 +1707,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       savedCount += manRes.savedCount;
     }
 
+    // 6. Save any pending Timeline draft
+    if (get().timelineDirty && get().timelineDraft) {
+      const tlRes = await get().saveTimelineDraft({ silent: true });
+      if (!tlRes.ok) {
+        return { ok: false, savedCount, error: tlRes.error || 'Không thể tự động lưu Dòng thời gian.' };
+      }
+      savedCount += tlRes.savedCount;
+    }
+
     return { ok: true, savedCount };
   },
 
@@ -1570,6 +1806,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return;
     }
 
+    if (s.bottomTab === 'timeline' && s.bottomOpen && s.timelineUndoStack.length > 0 && s.timelineDraft) {
+      const prev = s.timelineUndoStack[s.timelineUndoStack.length - 1];
+      set({
+        timelineDraft: prev,
+        timelineUndoStack: s.timelineUndoStack.slice(0, -1),
+        timelineRedoStack: [...s.timelineRedoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.timelineDraft)],
+        timelineDirty: true,
+        notice: { type: 'info', text: 'Đã hoàn tác chỉnh sửa Dòng thời gian.' },
+      });
+      return;
+    }
+
     if (s.centerTab === 'code' && s.activeCodePath) {
       const tab = s.openTabs.find((t) => t.relPath === s.activeCodePath);
       if (tab && tab.undoStack.length > 0) {
@@ -1628,6 +1876,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         visualDraftRedoStack: s.visualDraftRedoStack.slice(0, -1),
         visualDraftUndoStack: [...s.visualDraftUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.visualDraft)],
         notice: { type: 'info', text: 'Đã làm lại chỉnh sửa trực quan.' },
+      });
+      return;
+    }
+
+    if (s.bottomTab === 'timeline' && s.bottomOpen && s.timelineRedoStack.length > 0 && s.timelineDraft) {
+      const next = s.timelineRedoStack[s.timelineRedoStack.length - 1];
+      set({
+        timelineDraft: next,
+        timelineRedoStack: s.timelineRedoStack.slice(0, -1),
+        timelineUndoStack: [...s.timelineUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.timelineDraft)],
+        timelineDirty: true,
+        notice: { type: 'info', text: 'Đã làm lại chỉnh sửa Dòng thời gian.' },
       });
       return;
     }

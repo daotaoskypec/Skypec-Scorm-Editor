@@ -39,6 +39,13 @@ import {
 } from './src/core/editor/contentExtractor.ts';
 import { injectEffectsStyleIntoHtml } from './src/core/editor/elementEffects.ts';
 import {
+  applyTimelineToHtml,
+  clampTimelineTrack,
+  DEFAULT_SLIDE_TIMELINE_CONFIG,
+  normalizeSlideTimelineConfig,
+  TIMELINE_CFG_SCRIPT_ID,
+} from './src/core/editor/timelineEngine.ts';
+import {
   appendSlideInsertion,
   buildStudioOverridesRuntimeJs,
   clearSlideTransformFields,
@@ -51,6 +58,7 @@ import {
   sanitizeButtonAction,
   type SlideInsertionItem,
   type SlideOverridesStore,
+  upsertSlideTimeline,
   upsertSlideTransform,
 } from './src/core/editor/slideOverrides.ts';
 import {
@@ -73,7 +81,13 @@ import {
   getUndoStatus,
   type UndoCaptureContext,
 } from './src/core/editor/undoHistory.ts';
-import type { ParsedManifest, QuizItem, RuntimeLogEntry } from './src/shared/types.ts';
+import type {
+  ParsedManifest,
+  QuizItem,
+  RuntimeLogEntry,
+  SlideTimelineConfig,
+  TimelineTrackItem,
+} from './src/shared/types.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -1845,6 +1859,112 @@ async function startServer() {
     }
   });
 
+  app.post('/api/projects/:id/timeline', (req, res) => {
+    let undoCapture: UndoCaptureContext | null = null;
+    try {
+      const proj = db.getProjectRow(req.params.id);
+      if (!proj) return res.status(404).json({ error: 'Project not found' });
+
+      const { filePath, slideKey, config, tracks } = req.body as {
+        filePath?: string;
+        slideKey?: string;
+        config?: Partial<SlideTimelineConfig>;
+        tracks?: TimelineTrackItem[];
+      };
+
+      const cleanHtmlPath = (filePath || 'index.html').replace(/^\/+/, '');
+      const target = resolveConfinedPath(proj.workspacePath, cleanHtmlPath);
+      if (!fs.existsSync(target)) {
+        return res.status(404).json({ error: `Không tìm thấy tệp slide: ${cleanHtmlPath}` });
+      }
+
+      const normConfig = normalizeSlideTimelineConfig(config || DEFAULT_SLIDE_TIMELINE_CONFIG);
+      const normTracks = Array.isArray(tracks)
+        ? tracks
+            .filter((t) => t && typeof t.selector === 'string' && t.selector.trim())
+            .map((t) => clampTimelineTrack(t, normConfig.durationSec))
+        : [];
+      const effectiveSlideKey =
+        slideKey ||
+        `page:${toManifestRelative(path.posix.dirname(proj.manifestPath || 'imsmanifest.xml'), cleanHtmlPath)}`;
+      const isDynamicSlide = effectiveSlideKey.startsWith('slide:');
+
+      undoCapture = beginUndoCapture(proj.workspacePath, [cleanHtmlPath]);
+
+      if (!isDynamicSlide) {
+        const html = fs.readFileSync(target, 'utf8');
+        const updatedHtml = applyTimelineToHtml(html, {
+          config: normConfig,
+          tracks: normTracks,
+        });
+        fs.writeFileSync(target, updatedHtml, 'utf8');
+
+        const manifestDir = path.posix.dirname(proj.manifestPath || 'imsmanifest.xml');
+        const overridesJsonPath = resolveConfinedPath(
+          proj.workspacePath,
+          prefixManifestDir(manifestDir, 'studio-overrides.json')
+        );
+        if (
+          fs.existsSync(overridesJsonPath) ||
+          fs.existsSync(resolveConfinedPath(proj.workspacePath, 'studio-overrides.json'))
+        ) {
+          const store = loadSlideOverrides(proj.workspacePath, proj.manifestPath);
+          upsertSlideTimeline(store, effectiveSlideKey, normConfig, normTracks);
+          persistSlideOverrides(proj, store, cleanHtmlPath);
+        }
+
+        if (undoCapture) {
+          commitUndoCapture(undoCapture, 'Cập nhật Dòng thời gian (SCORM Video)');
+          undoCapture = null;
+        }
+        indexWorkspaceToDb({
+          db,
+          projectId: proj.id,
+          name: proj.name,
+          workspacePath: proj.workspacePath,
+          backupZipPath: proj.backupZipPath,
+          sourceType: proj.sourceType,
+        });
+        res.json({
+          ok: true,
+          sourceType: 'html',
+          config: normConfig,
+          tracks: normTracks,
+          payload: loadFullProjectPayload(proj.id),
+        });
+        return;
+      }
+
+      const store = loadSlideOverrides(proj.workspacePath, proj.manifestPath);
+      upsertSlideTimeline(store, effectiveSlideKey, normConfig, normTracks);
+      persistSlideOverrides(proj, store, cleanHtmlPath);
+
+      if (undoCapture) {
+        commitUndoCapture(undoCapture, 'Cập nhật Dòng thời gian (SCORM Video)');
+        undoCapture = null;
+      }
+      indexWorkspaceToDb({
+        db,
+        projectId: proj.id,
+        name: proj.name,
+        workspacePath: proj.workspacePath,
+        backupZipPath: proj.backupZipPath,
+        sourceType: proj.sourceType,
+      });
+      res.json({
+        ok: true,
+        sourceType: 'slide-overrides',
+        config: normConfig,
+        tracks: normTracks,
+        payload: loadFullProjectPayload(proj.id),
+      });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    } finally {
+      abortUndoCapture(undoCapture);
+    }
+  });
+
   app.put('/api/projects/:id/quiz', (req, res) => {
     const proj = db.getProjectRow(req.params.id);
     if (!proj) return res.status(404).json({ error: 'Project not found' });
@@ -2574,6 +2694,39 @@ async function startServer() {
     }
   }
 
+  function inferTimelineItemKind(el) {
+    if (!el) return "element";
+    var tag = (el.tagName || "").toUpperCase();
+    if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") return "heading";
+    if (tag === "IMG" || tag === "PICTURE" || tag === "SVG") return "image";
+    if (tag === "AUDIO" || (el.classList && el.classList.contains("studio-audio-block"))) return "audio";
+    if (tag === "VIDEO") return "video";
+    if (tag === "BUTTON" || tag === "A" || el.getAttribute("role") === "button") return "button";
+    if (el.getAttribute("data-studio-insert-id")) {
+      var bg = el.style && el.style.backgroundColor;
+      if (!((el.textContent || "").trim()) && bg) return "shape";
+    }
+    if (tag === "P" || tag === "SPAN" || tag === "LI" || tag === "BLOCKQUOTE" || tag === "FIGCAPTION") return "text";
+    return "element";
+  }
+
+  function inferTimelineItemLabel(el, kind) {
+    if (!el) return "Phần tử";
+    var explicit = el.getAttribute("data-studio-label") || el.getAttribute("aria-label") || el.getAttribute("alt");
+    if (explicit && explicit.trim()) return explicit.replace(/\\s+/g, " ").trim().slice(0, 34);
+    var txt = (el.textContent || "").replace(/\\s+/g, " ").trim();
+    if (txt) return txt.slice(0, 34);
+    if (kind === "image") {
+      var src = el.getAttribute("src") || "";
+      return (src.split("/").pop() || "Hình ảnh").slice(0, 34);
+    }
+    if (kind === "audio") return "Âm thanh";
+    if (kind === "video") return "Video";
+    if (kind === "shape") return "Hình khối";
+    if (kind === "button") return "Nút bấm";
+    return el.tagName ? el.tagName.toLowerCase() : "Phần tử";
+  }
+
   function scanAndEmitSlideContext() {
     var info = detectCurrentSlideInfo();
     var container = info.containerEl;
@@ -2617,6 +2770,105 @@ async function startServer() {
         }
       }, "*");
     } catch (e) {}
+
+    // Scan slide elements for ActivePresenter-style Bottom Timeline
+    try {
+      var tlConfig = { durationSec: 10, autoPlay: true, autoAdvance: false, showPlayerBar: true };
+      var staticCfgEl = document.getElementById("${TIMELINE_CFG_SCRIPT_ID}");
+      if (staticCfgEl && staticCfgEl.textContent) {
+        try {
+          var parsedStaticCfg = JSON.parse(staticCfgEl.textContent);
+          if (parsedStaticCfg && typeof parsedStaticCfg === "object") {
+            tlConfig = Object.assign(tlConfig, parsedStaticCfg);
+          }
+        } catch (e) {}
+      }
+      var dynTimeline = null;
+      if (window.__SCORM_STUDIO_OVERRIDES__ && window.__SCORM_STUDIO_OVERRIDES__.getSlideTimeline) {
+        dynTimeline = window.__SCORM_STUDIO_OVERRIDES__.getSlideTimeline(info.slideKey);
+        if (dynTimeline && dynTimeline.config) {
+          tlConfig = Object.assign(tlConfig, dynTimeline.config);
+        }
+      }
+      var dynMap = (dynTimeline && dynTimeline.tracksBySelector) ? dynTimeline.tracksBySelector : {};
+      var tlTracks = [];
+      var seenTlSel = {};
+      if (container && container.querySelectorAll) {
+        var candNodes = container.querySelectorAll("h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,img,audio,video,button,a,[data-studio-insert-id],[data-edit-id],.studio-audio-block,.callout,.card");
+        var candArr = [];
+        for (var ci = 0; ci < candNodes.length; ci++) {
+          var cn = candNodes[ci];
+          if (!cn || (cn.closest && cn.closest('[data-scorm-ui="1"]'))) continue;
+          if (cn.closest && cn.closest("[hidden], .is-hidden")) continue;
+          var cTag = cn.tagName;
+          if (cTag === "SCRIPT" || cTag === "STYLE" || cTag === "NOSCRIPT") continue;
+          var cCs = window.getComputedStyle(cn);
+          if (cCs && cCs.display === "none" && !cn.getAttribute("data-studio-tl-start")) continue;
+          // Skip audio nested inside .studio-audio-block
+          if (cTag === "AUDIO" && cn.closest && cn.closest(".studio-audio-block")) continue;
+          // Skip paragraph nested inside button/callout/studio-audio-block
+          if ((cTag === "P" || cTag === "SPAN") && cn.parentElement && cn.parentElement.classList && cn.parentElement.classList.contains("studio-audio-block")) continue;
+          candArr.push(cn);
+        }
+        for (var ti = 0; ti < candArr.length; ti++) {
+          var tEl = candArr[ti];
+          var isAtomic = tEl.hasAttribute("data-studio-insert-id") || tEl.classList.contains("studio-audio-block") || /^(H[1-6]|IMG|AUDIO|VIDEO|BUTTON|A)$/.test(tEl.tagName);
+          if (!isAtomic) {
+            var hasNestedCand = false;
+            for (var tj = 0; tj < candArr.length; tj++) {
+              if (tj !== ti && tEl.contains(candArr[tj])) {
+                hasNestedCand = true;
+                break;
+              }
+            }
+            if (hasNestedCand) continue;
+          }
+          var sel = buildDomSelectorSafe(tEl);
+          if (!sel || seenTlSel[sel]) continue;
+          seenTlSel[sel] = true;
+
+          var tKind = inferTimelineItemKind(tEl);
+          var tLabel = inferTimelineItemLabel(tEl, tKind);
+          var meta = dynMap[sel] || null;
+          var attrStart = tEl.getAttribute("data-studio-tl-start");
+          var attrEnd = tEl.getAttribute("data-studio-tl-end");
+          var attrIn = tEl.getAttribute("data-studio-tl-in");
+          var attrOut = tEl.getAttribute("data-studio-tl-out");
+          var startSec = meta ? Number(meta.startSec) : (attrStart !== null ? parseFloat(attrStart) : 0);
+          if (isNaN(startSec) || startSec < 0) startSec = 0;
+          var durSec = meta
+            ? Number(meta.durationSec)
+            : (attrEnd !== null ? Math.max(0.3, parseFloat(attrEnd) - startSec) : Math.max(0.3, tlConfig.durationSec - startSec));
+          if (isNaN(durSec) || durSec < 0.3) durSec = Math.max(0.3, tlConfig.durationSec - startSec);
+          var fadeInSec = meta ? Number(meta.fadeInSec) : (attrIn !== null ? parseFloat(attrIn) : 0.3);
+          var fadeOutSec = meta ? Number(meta.fadeOutSec) : (attrOut !== null ? parseFloat(attrOut) : 0);
+          var hidden = meta ? Boolean(meta.hidden) : (tEl.getAttribute("data-studio-tl-hidden") === "1");
+          var locked = meta ? Boolean(meta.locked) : (tEl.getAttribute("data-studio-tl-locked") === "1");
+
+          tlTracks.push({
+            selector: sel,
+            label: tLabel,
+            kind: tKind,
+            startSec: Math.round(startSec * 100) / 100,
+            durationSec: Math.round(durSec * 100) / 100,
+            fadeInSec: isNaN(fadeInSec) ? 0.3 : Math.max(0, fadeInSec),
+            fadeOutSec: isNaN(fadeOutSec) ? 0 : Math.max(0, fadeOutSec),
+            hidden: hidden,
+            locked: locked
+          });
+          if (tlTracks.length >= 60) break;
+        }
+      }
+      window.parent.postMessage({
+        type: "SCORM_TIMELINE_CONTEXT",
+        payload: {
+          slideKey: info.slideKey,
+          filePath: info.filePath,
+          config: tlConfig,
+          tracks: tlTracks
+        }
+      }, "*");
+    } catch (e) {}
   }
 
   var ctxTimer = null;
@@ -2642,7 +2894,7 @@ async function startServer() {
   }
   window.addEventListener("message", function (ev) {
     if (!ev.data) return;
-    if (ev.data.type === "SCORM_SLIDE_CONTEXT_REQUEST") {
+    if (ev.data.type === "SCORM_SLIDE_CONTEXT_REQUEST" || ev.data.type === "SCORM_TIMELINE_SCAN_REQUEST") {
       scanAndEmitSlideContext();
     } else if (ev.data.type === "SCORM_VISUAL_MEDIA_REFRESH" && ev.data.rawSrc) {
       var targetRaw = String(ev.data.rawSrc).split("?")[0];
@@ -3472,11 +3724,173 @@ async function startServer() {
       window.__SCORM_STUDIO_OVERRIDES__.upsertTransform(pvInfo.slideKey, buildDomSelectorSafe(selectedEl), p);
     }
     syncOverlayPosition();
+  });
+
+  // Visual Editor Timeline Scrub & Live Playback Preview
+  var tlOrigInlineMap = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+  var tlTouchedEls = [];
+  var tlWasVisible = Object.create(null);
+
+  function tlRememberOrig(el) {
+    if (!el || !tlOrigInlineMap) return { opacity: "", visibility: "", pointerEvents: "", animation: "" };
+    var prev = tlOrigInlineMap.get(el);
+    if (!prev) {
+      prev = {
+        opacity: el.style.opacity || "",
+        visibility: el.style.visibility || "",
+        pointerEvents: el.style.pointerEvents || "",
+        animation: el.style.animation || ""
+      };
+      tlOrigInlineMap.set(el, prev);
+      tlTouchedEls.push(el);
+    }
+    return prev;
+  }
+
+  function clearTimelinePreview() {
+    for (var i = 0; i < tlTouchedEls.length; i++) {
+      var el = tlTouchedEls[i];
+      if (!el) continue;
+      if (tlOrigInlineMap) {
+        var orig = tlOrigInlineMap.get(el);
+        if (orig) {
+          el.style.opacity = orig.opacity;
+          el.style.visibility = orig.visibility;
+          el.style.pointerEvents = orig.pointerEvents;
+          tlOrigInlineMap.delete(el);
+        }
+      }
+      var mediaNodes = (el.tagName === "AUDIO" || el.tagName === "VIDEO") ? [el] : (el.querySelectorAll ? el.querySelectorAll("audio, video") : []);
+      for (var j = 0; j < mediaNodes.length; j++) {
+        try { if (!mediaNodes[j].paused) mediaNodes[j].pause(); } catch (e) {}
+      }
+    }
+    tlTouchedEls = [];
+    tlWasVisible = Object.create(null);
+    syncOverlayPosition();
+  }
+
+  function tlSyncMedia(rootEl, visible, mediaSec, isPlaying) {
+    if (!rootEl) return;
+    var nodes = (rootEl.tagName === "AUDIO" || rootEl.tagName === "VIDEO")
+      ? [rootEl]
+      : (rootEl.querySelectorAll ? rootEl.querySelectorAll("audio, video") : []);
+    for (var i = 0; i < nodes.length; i++) {
+      var m = nodes[i];
+      try {
+        if (!visible) {
+          if (!m.paused) m.pause();
+          continue;
+        }
+        if (Math.abs((m.currentTime || 0) - mediaSec) > 0.45 && m.readyState >= 1) {
+          m.currentTime = Math.max(0, mediaSec);
+        }
+        if (isPlaying && m.paused) {
+          var p = m.play();
+          if (p && p.catch) p.catch(function () {});
+        } else if (!isPlaying && !m.paused) {
+          m.pause();
+        }
+      } catch (e) {}
+    }
+  }
+
+  window.addEventListener("message", function (ev) {
+    if (!ev.data) return;
+    if (ev.data.type === "SCORM_TIMELINE_CLEAR_PREVIEW") {
+      clearTimelinePreview();
+      return;
+    }
+    if (ev.data.type === "SCORM_TIMELINE_SELECT_SELECTOR" && ev.data.selector) {
+      try {
+        var selEl = document.querySelector(ev.data.selector);
+        if (selEl) {
+          if (selEl.scrollIntoView) selEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          selectDomElement(selEl);
+        }
+      } catch (e) {}
+      return;
+    }
+    if (ev.data.type === "SCORM_TIMELINE_SEEK") {
+      var timeSec = Number(ev.data.timeSec) || 0;
+      var isPlaying = Boolean(ev.data.playing);
+      var strictPreview = Boolean(ev.data.strictPreview);
+      var tracks = Array.isArray(ev.data.tracks) ? ev.data.tracks : [];
+      if (tracks.length === 0) {
+        clearTimelinePreview();
+        return;
+      }
+      for (var i = 0; i < tracks.length; i++) {
+        var tr = tracks[i];
+        if (!tr || !tr.selector) continue;
+        var el = null;
+        try { el = document.querySelector(tr.selector); } catch (e) { el = null; }
+        if (!el) continue;
+        var orig = tlRememberOrig(el);
+        if (tr.hidden) {
+          el.style.opacity = "0";
+          el.style.visibility = "hidden";
+          el.style.pointerEvents = "none";
+          tlWasVisible[tr.selector] = false;
+          tlSyncMedia(el, false, 0, false);
+          continue;
+        }
+        var start = Math.max(0, Number(tr.startSec) || 0);
+        var dur = Math.max(0.1, Number(tr.durationSec) || 0.1);
+        var end = start + dur;
+        var inWindow = timeSec >= start - 0.001 && timeSec <= end + 0.001;
+        var wasVis = Boolean(tlWasVisible[tr.selector]);
+        if (!inWindow) {
+          if (isPlaying || strictPreview) {
+            el.style.opacity = "0";
+            el.style.visibility = "hidden";
+            el.style.pointerEvents = "none";
+          } else {
+            el.style.opacity = "0.22";
+            el.style.visibility = orig.visibility && orig.visibility !== "hidden" ? orig.visibility : "visible";
+            el.style.pointerEvents = orig.pointerEvents || "auto";
+          }
+          tlWasVisible[tr.selector] = false;
+          tlSyncMedia(el, false, 0, false);
+        } else {
+          var elapsed = Math.max(0, timeSec - start);
+          var remaining = Math.max(0, end - timeSec);
+          var fadeIn = Math.max(0, Number(tr.fadeInSec) || 0);
+          var fadeOut = Math.max(0, Number(tr.fadeOutSec) || 0);
+          var inAlpha = fadeIn > 0.01 && elapsed < fadeIn ? Math.max(0, Math.min(1, elapsed / fadeIn)) : 1;
+          var outAlpha = fadeOut > 0.01 && remaining < fadeOut ? Math.max(0, Math.min(1, remaining / fadeOut)) : 1;
+          var alpha = Math.min(inAlpha, outAlpha);
+          var baseOp = orig.opacity !== "" ? parseFloat(orig.opacity) : 1;
+          if (isNaN(baseOp)) baseOp = 1;
+          el.style.visibility = orig.visibility && orig.visibility !== "hidden" ? orig.visibility : "visible";
+          el.style.pointerEvents = orig.pointerEvents || "auto";
+          el.style.opacity = String(Math.round(baseOp * alpha * 1000) / 1000);
+          if (!wasVis && isPlaying) {
+            var animName = window.getComputedStyle(el).animationName;
+            if (animName && animName !== "none") {
+              var savedAnim = el.style.animation;
+              el.style.animation = "none";
+              void el.offsetWidth;
+              el.style.animation = savedAnim || orig.animation || "";
+            }
+          }
+          tlWasVisible[tr.selector] = true;
+          tlSyncMedia(el, true, elapsed, isPlaying);
+        }
+      }
+      syncOverlayPosition();
+    }
   });`
       : ''
   }
 })();
 </script>`;
+        const editorFlagScript = `<script data-scorm-ui="1">window.__SCORM_VISUAL_EDITOR__=${isVisual ? 'true' : 'false'};</script>`;
+        html = html.includes('</head>')
+          ? html.replace('</head>', `${editorFlagScript}\n</head>`)
+          : html.includes('<body')
+          ? html.replace('<body', `${editorFlagScript}\n<body`)
+          : `${editorFlagScript}\n${html}`;
         html = injectEffectsStyleIntoHtml(html, true);
         html = html.includes('</body>') ? html.replace('</body>', `${bridgeScript}\n</body>`) : `${html}\n${bridgeScript}`;
         res.type('text/html; charset=utf-8').send(html);

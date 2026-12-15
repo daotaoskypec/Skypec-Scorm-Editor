@@ -407,4 +407,40 @@ export interface UndoStateSummary {
   redoLabel?: string;
 }
 
+export type TimelineItemKind =
+  | 'heading'
+  | 'text'
+  | 'image'
+  | 'audio'
+  | 'video'
+  | 'button'
+  | 'shape'
+  | 'element';
+
+export interface SlideTimelineConfig {
+  durationSec: number;
+  autoPlay: boolean;
+  autoAdvance: boolean;
+  showPlayerBar: boolean;
+}
+
+export interface TimelineTrackItem {
+  selector: string;
+  label: string;
+  kind: TimelineItemKind;
+  startSec: number;
+  durationSec: number;
+  fadeInSec: number;
+  fadeOutSec: number;
+  hidden: boolean;
+  locked: boolean;
+}
+
+export interface SlideTimelineData {
+  slideKey: string;
+  filePath: string;
+  config: SlideTimelineConfig;
+  tracks: TimelineTrackItem[];
+}
+
 export type AppLanguage = 'vi' | 'en';

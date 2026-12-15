@@ -5,6 +5,7 @@ import {
   Bold,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Crop,
   FileAudio,
   Film,
@@ -71,10 +72,19 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     visualInteractionMode,
     currentSlideContext,
     replayEffectNonce,
+    bottomTab,
+    bottomOpen,
+    timelineDraft,
+    timelinePlayheadSec,
+    timelinePlaying,
+    timelineStrictPreview,
     setVisualSelection,
     updateVisualDraft,
     setVisualInteractionMode,
     setCurrentSlideContext,
+    setTimelineContext,
+    setBottomTab,
+    setBottomOpen,
     commitVisualDraft,
     setActiveProjectPayload,
     setRightTab,
@@ -281,6 +291,8 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
         appendConsoleLog(ev.data.level || 'info', ev.data.message || '');
       } else if (ev.data?.type === 'SCORM_SLIDE_CONTEXT' && ev.data.payload) {
         setCurrentSlideContext(ev.data.payload);
+      } else if (ev.data?.type === 'SCORM_TIMELINE_CONTEXT' && ev.data.payload) {
+        setTimelineContext(ev.data.payload);
       } else if (ev.data?.type === 'SCORM_VISUAL_SELECT' && currentSco?.launchUrl) {
         const cleanUrl = ev.data.payload?.filePath || currentSco.launchUrl.split('?')[0];
         setVisualSelection(ev.data.payload, cleanUrl);
@@ -349,6 +361,63 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     if (!visualMode || replayEffectNonce <= 0 || !iframeRef.current?.contentWindow) return;
     iframeRef.current.contentWindow.postMessage({ type: 'SCORM_VISUAL_REPLAY_EFFECT' }, '*');
   }, [visualMode, replayEffectNonce]);
+
+  // Listen to Timeline track selection & rescan commands
+  useEffect(() => {
+    if (!visualMode) return;
+    const onSelect = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ selector?: string }>).detail;
+      if (detail?.selector) {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'SCORM_TIMELINE_SELECT_SELECTOR', selector: detail.selector },
+          '*'
+        );
+      }
+    };
+    const onRescan = () => {
+      iframeRef.current?.contentWindow?.postMessage({ type: 'SCORM_TIMELINE_SCAN_REQUEST' }, '*');
+    };
+    window.addEventListener('scorm-timeline-select', onSelect);
+    window.addEventListener('scorm-timeline-rescan', onRescan);
+    return () => {
+      window.removeEventListener('scorm-timeline-select', onSelect);
+      window.removeEventListener('scorm-timeline-rescan', onRescan);
+    };
+  }, [visualMode]);
+
+  // Sync Timeline playhead & live element show/hide/fade preview to Visual Editor iframe
+  useEffect(() => {
+    if (!visualMode || !iframeRef.current?.contentWindow) return;
+    if (
+      hidden ||
+      !bottomOpen ||
+      bottomTab !== 'timeline' ||
+      !timelineDraft ||
+      (!timelinePlaying && !timelineStrictPreview && timelinePlayheadSec <= 0.001)
+    ) {
+      iframeRef.current.contentWindow.postMessage({ type: 'SCORM_TIMELINE_CLEAR_PREVIEW' }, '*');
+      return;
+    }
+    iframeRef.current.contentWindow.postMessage(
+      {
+        type: 'SCORM_TIMELINE_SEEK',
+        timeSec: timelinePlayheadSec,
+        playing: timelinePlaying,
+        strictPreview: timelineStrictPreview,
+        tracks: timelineDraft.tracks,
+      },
+      '*'
+    );
+  }, [
+    visualMode,
+    hidden,
+    bottomOpen,
+    bottomTab,
+    timelineDraft,
+    timelinePlayheadSec,
+    timelinePlaying,
+    timelineStrictPreview,
+  ]);
 
   // Live preview visual formatting/text/transform/buttonAction/effects edits inside the Visual Editor iframe
   useEffect(() => {
@@ -956,6 +1025,26 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                     : 'Nhấp phần tử để sửa · Hoặc chọn "Chuyển slide"'}
                 </span>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (bottomOpen && bottomTab === 'timeline') {
+                    setBottomOpen(false);
+                  } else {
+                    setBottomTab('timeline');
+                  }
+                }}
+                title="Mở / Ẩn thanh Dòng thời gian bên dưới (ActivePresenter)"
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  bottomOpen && bottomTab === 'timeline'
+                    ? 'bg-[#006C99] text-white border-[#006C99]'
+                    : 'border-[var(--skypec-border)] hover:bg-black/5 text-[var(--skypec-ink)]'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Dòng thời gian</span>
+              </button>
             </div>
           )}
         </div>

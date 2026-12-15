@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, Download, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Clock, Download, Trash2 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore.ts';
 import { t } from '../../shared/locales.ts';
+import { TimelinePanel } from './TimelinePanel.tsx';
 
 export const BottomDrawer: React.FC = () => {
   const {
@@ -14,13 +15,36 @@ export const BottomDrawer: React.FC = () => {
     runtimeLogs,
     clearRuntimeLogs,
     consoleLogs,
+    timelineDraft,
+    timelineDirty,
   } = useStudioStore();
 
   const [logFilter, setLogFilter] = useState('');
+  const [timelineHeight, setTimelineHeight] = useState(270);
+  const resizeDragRef = useRef<{ startY: number; startH: number } | null>(null);
+
+  useEffect(() => {
+    const onMove = (ev: PointerEvent) => {
+      const drag = resizeDragRef.current;
+      if (!drag) return;
+      const nextH = Math.max(180, Math.min(460, drag.startH + (drag.startY - ev.clientY)));
+      setTimelineHeight(Math.round(nextH));
+    };
+    const onUp = () => {
+      resizeDragRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
 
   if (!activeProject) return null;
   const proj = activeProject.project;
   const issues = activeProject.latestValidation?.issues ?? [];
+  const trackCount = timelineDraft?.tracks.length ?? 0;
 
   const filteredLogs = runtimeLogs.filter(
     (l) =>
@@ -59,15 +83,41 @@ export const BottomDrawer: React.FC = () => {
   };
 
   return (
-    <section className="border-t border-[var(--skypec-border)] bg-[var(--skypec-surface)] flex flex-col shrink-0">
+    <section className="border-t border-[var(--skypec-border)] bg-[var(--skypec-surface)] flex flex-col shrink-0 relative">
+      {/* Top Vertical Resize Handle when open */}
+      {bottomOpen && bottomTab === 'timeline' && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Kéo để thay đổi chiều cao Dòng thời gian"
+          onPointerDown={(ev) => {
+            resizeDragRef.current = { startY: ev.clientY, startH: timelineHeight };
+          }}
+          className="h-1.5 w-full cursor-ns-resize hover:bg-[#006C99]/30 transition-colors shrink-0"
+        />
+      )}
+
       {/* Drawer Header */}
       <div className="px-3 py-1.5 bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 overflow-x-auto">
+          <button
+            type="button"
+            data-testid="bottom-tab-timeline"
+            onClick={() => setBottomTab('timeline')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded font-medium whitespace-nowrap cursor-pointer ${
+              bottomTab === 'timeline' ? 'bg-[#006C99] text-white' : 'text-[var(--skypec-ink-muted)] hover:text-[var(--skypec-ink)]'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>
+              Dòng thời gian ({trackCount}){timelineDirty ? ' *' : ''}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => setBottomTab('runtime')}
-            className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
-              bottomTab === 'runtime' ? 'bg-[#006C99] text-white' : 'text-[var(--skypec-ink-muted)]'
+            className={`px-2.5 py-1 rounded font-medium whitespace-nowrap cursor-pointer ${
+              bottomTab === 'runtime' ? 'bg-[#006C99] text-white' : 'text-[var(--skypec-ink-muted)] hover:text-[var(--skypec-ink)]'
             }`}
           >
             {t(language, 'runtimeLogs')} ({runtimeLogs.length})
@@ -75,8 +125,8 @@ export const BottomDrawer: React.FC = () => {
           <button
             type="button"
             onClick={() => setBottomTab('problems')}
-            className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
-              bottomTab === 'problems' ? 'bg-[#006C99] text-white' : 'text-[var(--skypec-ink-muted)]'
+            className={`px-2.5 py-1 rounded font-medium whitespace-nowrap cursor-pointer ${
+              bottomTab === 'problems' ? 'bg-[#006C99] text-white' : 'text-[var(--skypec-ink-muted)] hover:text-[var(--skypec-ink)]'
             }`}
           >
             {t(language, 'problems')} ({issues.length})
@@ -84,8 +134,8 @@ export const BottomDrawer: React.FC = () => {
           <button
             type="button"
             onClick={() => setBottomTab('console')}
-            className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
-              bottomTab === 'console' ? 'bg-[#006C99] text-white' : 'text-[var(--skypec-ink-muted)]'
+            className={`px-2.5 py-1 rounded font-medium whitespace-nowrap cursor-pointer ${
+              bottomTab === 'console' ? 'bg-[#006C99] text-white' : 'text-[var(--skypec-ink-muted)] hover:text-[var(--skypec-ink)]'
             }`}
           >
             {t(language, 'console')} ({consoleLogs.length})
@@ -131,7 +181,14 @@ export const BottomDrawer: React.FC = () => {
       </div>
 
       {bottomOpen && (
-        <div className="h-[190px] overflow-y-auto bg-[var(--skypec-canvas)] text-xs font-mono">
+        <div
+          style={{ height: bottomTab === 'timeline' ? `${timelineHeight}px` : '190px' }}
+          className={`bg-[var(--skypec-canvas)] text-xs ${
+            bottomTab === 'timeline' ? 'overflow-hidden' : 'overflow-y-auto font-mono'
+          }`}
+        >
+          {bottomTab === 'timeline' && <TimelinePanel />}
+
           {bottomTab === 'runtime' && (
             <table className="w-full text-left border-collapse">
               <thead className="bg-[var(--skypec-surface)] sticky top-0 border-b border-[var(--skypec-border)]">

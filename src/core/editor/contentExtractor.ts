@@ -65,7 +65,7 @@ function buildDeterministicSelector($: cheerio.CheerioAPI, el: CheerioTagNode): 
   return parts.join(' > ');
 }
 
-function findCheerioTarget($: cheerio.CheerioAPI, selector: string): ReturnType<cheerio.CheerioAPI> {
+export function findCheerioTarget($: cheerio.CheerioAPI, selector: string): ReturnType<cheerio.CheerioAPI> {
   if (!selector) return $([]);
   try {
     const direct = $(selector).first();
