@@ -5,9 +5,14 @@ import { StudioDatabase } from '../database/db.ts';
 import { importScormZipBuffer } from '../core/importer/scormImporter.ts';
 
 function loadAssetOrPlaceholder(assetRelPath: string): Buffer | null {
-  const full = path.resolve(process.cwd(), assetRelPath);
-  if (fs.existsSync(full)) {
-    return fs.readFileSync(full);
+  const candidates = [
+    path.resolve(process.cwd(), assetRelPath),
+    ...(process.env.SCORM_STUDIO_DIST_DIR ? [path.resolve(process.env.SCORM_STUDIO_DIST_DIR, assetRelPath)] : []),
+  ];
+  for (const full of candidates) {
+    if (fs.existsSync(full)) {
+      return fs.readFileSync(full);
+    }
   }
   return null;
 }

@@ -92,10 +92,12 @@ import type {
   TimelineTrackItem,
 } from './src/shared/types.ts';
 
-const PORT = Number(process.env.PORT || 3000);
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const WORKSPACES_ROOT = path.resolve(process.cwd(), 'workspaces');
-const TMP_UPLOADS_DIR = path.join(os.tmpdir(), 'scorm-studio-uploads');
+const rawPort = process.env.PORT;
+const PORT = rawPort !== undefined && rawPort !== '' && !Number.isNaN(Number(rawPort)) ? Number(rawPort) : 3000;
+const HOST = process.env.SCORM_STUDIO_HOST || '0.0.0.0';
+const DATA_DIR = path.resolve(process.env.SCORM_STUDIO_DATA_DIR || path.join(process.cwd(), 'data'));
+const WORKSPACES_ROOT = path.resolve(process.env.SCORM_STUDIO_WORKSPACES_DIR || path.join(process.cwd(), 'workspaces'));
+const TMP_UPLOADS_DIR = path.resolve(process.env.SCORM_STUDIO_TMP_DIR || path.join(os.tmpdir(), 'scorm-studio-uploads'));
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(WORKSPACES_ROOT, { recursive: true });
@@ -473,7 +475,7 @@ function loadFullProjectPayload(projectId: string) {
   };
 }
 
-async function startServer() {
+export async function startServer() {
   recoverOrphanedWorkspaces(db, WORKSPACES_ROOT, indexWorkspaceToDb);
   recoverSnapshotIndex(db, WORKSPACES_ROOT);
   await ensureSeedFixtures(db, WORKSPACES_ROOT);
@@ -3913,14 +3915,15 @@ async function startServer() {
     res.status(404).json({ error: `Không tìm thấy API: ${req.method} ${req.originalUrl}` });
   });
 
-  const distDir = path.resolve(process.cwd(), 'dist');
+  const distDir = path.resolve(process.env.SCORM_STUDIO_DIST_DIR || path.join(process.cwd(), 'dist'));
   const distIndexPath = path.join(distDir, 'index.html');
   const hasBuiltDist = fs.existsSync(distIndexPath);
   const isProd =
-    process.env.NODE_ENV !== 'development' &&
-    (hasBuiltDist ||
-      process.env.NODE_ENV === 'production' ||
-      process.env.npm_lifecycle_event === 'start');
+    process.env.SCORM_STUDIO_DESKTOP === '1' ||
+    (process.env.NODE_ENV !== 'development' &&
+      (hasBuiltDist ||
+        process.env.NODE_ENV === 'production' ||
+        process.env.npm_lifecycle_event === 'start'));
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -3969,28 +3972,50 @@ async function startServer() {
     next();
   });
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    const address = server.address();
-    const port = address && typeof address === 'object' ? address.port : PORT;
-    console.log(`SCORM STUDIO PRO server running on http://localhost:${port}`);
-  });
-  server.requestTimeout = 30 * 60 * 1000;
+  return await new Promise<{
+    server: ReturnType<typeof app.listen>;
+    port: number;
+    close: (exitProcess?: boolean) => Promise<void>;
+  }>((resolve) => {
+    let shuttingDown = false;
+    let server: ReturnType<typeof app.listen>;
+    const shutdown = (exitProcess = true) =>
+      new Promise<void>((resolveClose) => {
+        if (shuttingDown) {
+          resolveClose();
+          return;
+        }
+        shuttingDown = true;
+        const finish = () => {
+          db.close();
+          resolveClose();
+          if (exitProcess) process.exit(0);
+        };
+        if (server) {
+          server.close(finish);
+          setTimeout(finish, 3000).unref();
+        } else {
+          finish();
+        }
+      });
 
-  let shuttingDown = false;
-  const shutdown = () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    server.close(() => {
-      db.close();
-      process.exit(0);
+    server = app.listen(PORT, HOST, () => {
+      const address = server.address();
+      const port = address && typeof address === 'object' ? address.port : PORT;
+      console.log(`SCORM STUDIO PRO server running on http://localhost:${port}`);
+      resolve({ server, port, close: shutdown });
     });
-    setTimeout(() => {
-      db.close();
-      process.exit(0);
-    }, 3000).unref();
-  };
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
+    server.requestTimeout = 30 * 60 * 1000;
+
+    process.once('SIGINT', () => {
+      void shutdown(true);
+    });
+    process.once('SIGTERM', () => {
+      void shutdown(true);
+    });
+  });
 }
 
-startServer();
+if (process.env.SCORM_STUDIO_NO_AUTOSTART !== '1') {
+  void startServer();
+}

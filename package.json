@@ -3,14 +3,15 @@
   "private": true,
   "version": "2.0.0",
   "type": "module",
-"scripts": {
-  "dev": "tsx server.ts",
-  "start": "node server.ts",
-  "build": "vite build",
-  "preview": "vite preview",
-  "clean": "rm -rf dist server.js",
-  "lint": "tsc --noEmit",
-  "test": "tsx --test tests/unit/*.test.ts tests/integration/*.test.ts"
+  "scripts": {
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
+    "build": "vite build",
+    "build:desktop": "node scripts/build-desktop.mjs",
+    "preview": "vite preview",
+    "clean": "rm -rf dist dist-desktop release server.js",
+    "lint": "tsc --noEmit",
+    "test": "tsx --test tests/unit/*.test.ts tests/integration/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.9.0",

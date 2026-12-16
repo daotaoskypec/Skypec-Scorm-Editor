@@ -1,0 +1,50 @@
+{
+  "$schema": "https://www.electron.build/configuration.schema.json",
+  "appId": "vn.skypec.scormstudio",
+  "productName": "SKYPEC SCORM Studio",
+  "electronVersion": "35.2.0",
+  "npmRebuild": false,
+  "asar": true,
+  "directories": {
+    "output": "release"
+  },
+  "extraMetadata": {
+    "main": "electron/main.cjs"
+  },
+  "files": [
+    "dist/**/*",
+    "dist-desktop/**/*",
+    "electron/**/*",
+    "favicon.ico",
+    "package.json",
+    "!data/**/*",
+    "!workspaces/**/*",
+    "!tests/**/*",
+    "!release/**/*",
+    "!scripts/**/*"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "favicon.ico",
+    "artifactName": "${productName}-${version}-${arch}-${target}.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "SKYPEC SCORM Studio"
+  },
+  "portable": {
+    "artifactName": "${productName}-${version}-Portable-${arch}.${ext}"
+  }
+}
