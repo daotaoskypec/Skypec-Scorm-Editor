@@ -1,7 +1,9 @@
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import {
   applyTimelineToHtml,
+  buildTimelinePlayerRuntimeJs,
   clampSlideDurationSec,
   clampTimelineTrack,
   computeElementVisualStateAtTime,
@@ -214,4 +216,30 @@ test('upsertSlideTimeline stores timeline metadata in studio-overrides and emits
   assert.ok(runtimeJs.includes('__SCORM_TIMELINE_PLAYER__'));
   assert.ok(runtimeJs.includes('getSlideTimeline'));
   assert.ok(runtimeJs.includes('__scorm_timeline_bar'));
+});
+
+test('player seeks relative to clip start, including fine steps and backwards jumps', () => {
+  const video = {
+    tagName: 'VIDEO', style: { visibility: '' }, currentTime: 0, duration: 6, paused: true, readyState: 4,
+  };
+  const document = {
+    readyState: 'loading',
+    addEventListener() {},
+    getElementById: () => null,
+    querySelector: (selector: string) => selector === '#clip' ? video : null,
+  };
+  const player = runInNewContext(buildTimelinePlayerRuntimeJs() + '\nwindow.__SCORM_TIMELINE_PLAYER__', {
+    window: {}, document,
+  });
+  player.applySlide('slide:1', { autoPlay: false, showPlayerBar: false, durationSec: 10 }, [
+    { selector: '#clip', startSec: 3, durationSec: 4 },
+  ]);
+  for (const time of [5, 5.2, 6.5, 3.2]) {
+    player.seek(time);
+    assert.equal(video.currentTime, time - 3);
+    assert.equal(video.style.visibility, 'visible');
+    assert.equal(video.paused, true);
+  }
+  player.seek(7.5);
+  assert.equal(video.style.visibility, 'hidden');
 });

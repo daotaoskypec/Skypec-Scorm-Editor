@@ -40,6 +40,7 @@ import {
 import { injectEffectsStyleIntoHtml } from './src/core/editor/elementEffects.ts';
 import {
   applyTimelineToHtml,
+  buildTimelineMediaSyncJs,
   clampTimelineTrack,
   DEFAULT_SLIDE_TIMELINE_CONFIG,
   normalizeSlideTimelineConfig,
@@ -2694,6 +2695,17 @@ async function startServer() {
     }
   }
 
+  // Ignore layout wrappers and spacers. Imported shapes can be painted by a stylesheet.
+  function isTimelineShape(el, style) {
+    if (el.childElementCount || el.textContent.trim()) return false;
+    var rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    return (style.backgroundColor !== "transparent" && style.backgroundColor !== "rgba(0, 0, 0, 0)") ||
+      style.backgroundImage !== "none" ||
+      [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth]
+        .some(function (width) { return parseFloat(width) > 0; });
+  }
+
   function inferTimelineItemKind(el) {
     if (!el) return "element";
     var tag = (el.tagName || "").toUpperCase();
@@ -2702,10 +2714,7 @@ async function startServer() {
     if (tag === "AUDIO" || (el.classList && el.classList.contains("studio-audio-block"))) return "audio";
     if (tag === "VIDEO") return "video";
     if (tag === "BUTTON" || tag === "A" || el.getAttribute("role") === "button") return "button";
-    if (el.getAttribute("data-studio-insert-id")) {
-      var bg = el.style && el.style.backgroundColor;
-      if (!((el.textContent || "").trim()) && bg) return "shape";
-    }
+    if (tag === "DIV" && isTimelineShape(el, window.getComputedStyle(el))) return "shape";
     if (tag === "P" || tag === "SPAN" || tag === "LI" || tag === "BLOCKQUOTE" || tag === "FIGCAPTION") return "text";
     return "element";
   }
@@ -2794,16 +2803,24 @@ async function startServer() {
       var tlTracks = [];
       var seenTlSel = {};
       if (container && container.querySelectorAll) {
-        var candNodes = container.querySelectorAll("h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,img,audio,video,button,a,[data-studio-insert-id],[data-edit-id],.studio-audio-block,.callout,.card");
+        var baseSelector = "h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,img,audio,video,button,a,[data-studio-insert-id],[data-edit-id],[data-studio-tl-start],.studio-audio-block,.callout,.card";
+        var candNodes = container.querySelectorAll(baseSelector + ",span,div,svg");
         var candArr = [];
         for (var ci = 0; ci < candNodes.length; ci++) {
           var cn = candNodes[ci];
           if (!cn || (cn.closest && cn.closest('[data-scorm-ui="1"]'))) continue;
           if (cn.closest && cn.closest("[hidden], .is-hidden")) continue;
-          var cTag = cn.tagName;
+          var cTag = cn.tagName.toUpperCase();
           if (cTag === "SCRIPT" || cTag === "STYLE" || cTag === "NOSCRIPT") continue;
           var cCs = window.getComputedStyle(cn);
           if (cCs && cCs.display === "none" && !cn.getAttribute("data-studio-tl-start")) continue;
+          if (!cn.matches(baseSelector)) {
+            // Keep inline formatting and button icons on their existing parent track.
+            var owner = cn.parentElement && cn.parentElement.closest(baseSelector + ",svg");
+            if (owner && owner !== container && container.contains(owner)) continue;
+            if (cTag === "SPAN" && !cn.textContent.trim()) continue;
+            if (cTag === "DIV" && !isTimelineShape(cn, cCs)) continue;
+          }
           // Skip audio nested inside .studio-audio-block
           if (cTag === "AUDIO" && cn.closest && cn.closest(".studio-audio-block")) continue;
           // Skip paragraph nested inside button/callout/studio-audio-block
@@ -3770,30 +3787,7 @@ async function startServer() {
     syncOverlayPosition();
   }
 
-  function tlSyncMedia(rootEl, visible, mediaSec, isPlaying) {
-    if (!rootEl) return;
-    var nodes = (rootEl.tagName === "AUDIO" || rootEl.tagName === "VIDEO")
-      ? [rootEl]
-      : (rootEl.querySelectorAll ? rootEl.querySelectorAll("audio, video") : []);
-    for (var i = 0; i < nodes.length; i++) {
-      var m = nodes[i];
-      try {
-        if (!visible) {
-          if (!m.paused) m.pause();
-          continue;
-        }
-        if (Math.abs((m.currentTime || 0) - mediaSec) > 0.45 && m.readyState >= 1) {
-          m.currentTime = Math.max(0, mediaSec);
-        }
-        if (isPlaying && m.paused) {
-          var p = m.play();
-          if (p && p.catch) p.catch(function () {});
-        } else if (!isPlaying && !m.paused) {
-          m.pause();
-        }
-      } catch (e) {}
-    }
-  }
+  ${buildTimelineMediaSyncJs()}
 
   window.addEventListener("message", function (ev) {
     if (!ev.data) return;
@@ -3832,7 +3826,7 @@ async function startServer() {
           el.style.visibility = "hidden";
           el.style.pointerEvents = "none";
           tlWasVisible[tr.selector] = false;
-          tlSyncMedia(el, false, 0, false);
+          syncMediaNode(el, false, 0, false);
           continue;
         }
         var start = Math.max(0, Number(tr.startSec) || 0);
@@ -3851,7 +3845,7 @@ async function startServer() {
             el.style.pointerEvents = orig.pointerEvents || "auto";
           }
           tlWasVisible[tr.selector] = false;
-          tlSyncMedia(el, false, 0, false);
+          syncMediaNode(el, false, 0, false);
         } else {
           var elapsed = Math.max(0, timeSec - start);
           var remaining = Math.max(0, end - timeSec);
@@ -3875,7 +3869,7 @@ async function startServer() {
             }
           }
           tlWasVisible[tr.selector] = true;
-          tlSyncMedia(el, true, elapsed, isPlaying);
+          syncMediaNode(el, true, elapsed, isPlaying);
         }
       }
       syncOverlayPosition();
@@ -3898,6 +3892,10 @@ async function startServer() {
       }
 
       res.setHeader('Content-Type', mime);
+      if (mime.startsWith('video/') || mime.startsWith('audio/')) {
+        // Browsers need byte ranges to seek. Keep the sandbox's no-store policy.
+        return res.sendFile(target, { acceptRanges: true, cacheControl: false });
+      }
       fs.createReadStream(target).pipe(res);
     } catch (e) {
       res.status(400).send((e as Error).message);
@@ -3929,6 +3927,11 @@ async function startServer() {
   }
 
   app.use((err: Error & { type?: string; status?: number }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(err);
+    if (err?.status === 416 && res.hasHeader('Content-Range')) {
+      // sendFile already set the media length in Content-Range.
+      return res.status(416).end();
+    }
     if (err instanceof multer.MulterError) {
       const msg =
         err.code === 'LIMIT_FILE_SIZE'
@@ -3953,7 +3956,9 @@ async function startServer() {
   });
 
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`SCORM STUDIO PRO server running on http://localhost:${PORT}`);
+    const address = server.address();
+    const port = address && typeof address === 'object' ? address.port : PORT;
+    console.log(`SCORM STUDIO PRO server running on http://localhost:${port}`);
   });
   server.requestTimeout = 30 * 60 * 1000;
 }

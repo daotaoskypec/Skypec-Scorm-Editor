@@ -197,6 +197,42 @@ export function formatTimelineTime(sec: number): string {
   return `${mm}:${ss}.${tenths}`;
 }
 
+// The editor iframe and exported SCORM player run in separate browser contexts.
+export function buildTimelineMediaSyncJs(): string {
+  return `function syncMediaNode(rootEl, visible, mediaTimeSec, playing, seeking) {
+    if (!rootEl) return;
+    var nodes = [];
+    if (rootEl.tagName === 'AUDIO' || rootEl.tagName === 'VIDEO') {
+      nodes.push(rootEl);
+    } else if (rootEl.querySelectorAll) {
+      var found = rootEl.querySelectorAll('audio, video');
+      for (var i = 0; i < found.length; i++) nodes.push(found[i]);
+    }
+    for (var j = 0; j < nodes.length; j++) {
+      var m = nodes[j];
+      try {
+        if (!visible) {
+          if (!m.paused) m.pause();
+          continue;
+        }
+        // Correct drift sparingly during playback, but honor small manual seeks.
+        var tolerance = playing && !seeking && !m.paused ? 0.45 : 0.001;
+        var target = Math.max(0, mediaTimeSec);
+        if (Number.isFinite(m.duration)) target = Math.min(target, m.duration);
+        if (Math.abs(m.currentTime - target) > tolerance) {
+          m.currentTime = target;
+        }
+        if (playing && m.paused) {
+          var p = m.play();
+          if (p && p.catch) p.catch(function () {});
+        } else if (!playing && !m.paused) {
+          m.pause();
+        }
+      } catch (e) {}
+    }
+  }`;
+}
+
 export function buildTimelinePlayerRuntimeJs(): string {
   return `/* SCORM Studio Timeline Player Runtime */
 (function () {
@@ -300,36 +336,9 @@ export function buildTimelinePlayerRuntimeJs(): string {
     return null;
   }
 
-  function syncMediaNode(rootEl, visible, mediaTimeSec, playing) {
-    if (!rootEl) return;
-    var nodes = [];
-    if (rootEl.tagName === 'AUDIO' || rootEl.tagName === 'VIDEO') {
-      nodes.push(rootEl);
-    } else if (rootEl.querySelectorAll) {
-      var found = rootEl.querySelectorAll('audio, video');
-      for (var i = 0; i < found.length; i++) nodes.push(found[i]);
-    }
-    for (var j = 0; j < nodes.length; j++) {
-      var m = nodes[j];
-      try {
-        if (!visible) {
-          if (!m.paused) m.pause();
-          continue;
-        }
-        if (Math.abs((m.currentTime || 0) - mediaTimeSec) > 0.45 && m.readyState >= 1) {
-          m.currentTime = Math.max(0, mediaTimeSec);
-        }
-        if (playing && m.paused) {
-          var p = m.play();
-          if (p && p.catch) p.catch(function () {});
-        } else if (!playing && !m.paused) {
-          m.pause();
-        }
-      } catch (e) {}
-    }
-  }
+  ${buildTimelineMediaSyncJs()}
 
-  function applyTrackFrame(timeSec) {
+  function applyTrackFrame(timeSec, seeking) {
     for (var i = 0; i < state.tracks.length; i++) {
       var tr = state.tracks[i];
       var el = null;
@@ -384,7 +393,7 @@ export function buildTimelinePlayerRuntimeJs(): string {
           }
         }
         state.wasVisibleMap[tr.selector] = true;
-        syncMediaNode(el, true, elapsed, state.playing);
+        syncMediaNode(el, true, elapsed, state.playing, seeking);
       }
     }
     updateBarUi();
@@ -478,7 +487,7 @@ export function buildTimelinePlayerRuntimeJs(): string {
       var ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
       state.currentTime = ratio * (state.config.durationSec || 10);
       state.advancedTriggered = false;
-      applyTrackFrame(state.currentTime);
+      applyTrackFrame(state.currentTime, true);
     }
 
     var dragging = false;
@@ -647,7 +656,7 @@ export function buildTimelinePlayerRuntimeJs(): string {
     pause: pause,
     seek: function (sec) {
       state.currentTime = Math.max(0, Math.min(state.config.durationSec || 10, Number(sec) || 0));
-      applyTrackFrame(state.currentTime);
+      applyTrackFrame(state.currentTime, true);
     },
     resetAndStop: resetAndStop,
     bootStatic: bootStaticHtmlTimeline
