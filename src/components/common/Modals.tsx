@@ -48,12 +48,12 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
       <div
         role="dialog"
-        aria-label="Cài đặt SCORM STUDIO PRO"
+        aria-label={t(language, 'settings')}
         className="w-full max-w-md bg-[var(--skypec-canvas)] text-[var(--skypec-ink)] rounded-lg border border-[var(--skypec-border)] shadow-xl overflow-hidden"
       >
         <div className="flex items-center justify-between px-5 py-3.5 bg-[#006C99] text-white">
           <h2 className="font-display font-semibold text-base">{t(language, 'settings')}</h2>
-          <button type="button" onClick={onClose} aria-label="Đóng cài đặt" className="p-1 rounded hover:bg-white/20 cursor-pointer">
+          <button type="button" onClick={onClose} aria-label={language === 'vi' ? 'Đóng cài đặt' : 'Close settings'} className="p-1 rounded hover:bg-white/20 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -66,12 +66,12 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
               onChange={(e) => setLanguage(e.target.value as 'vi' | 'en')}
               className="px-3 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] text-[var(--skypec-ink)]"
             >
-              <option value="vi">Tiếng Việt (Mặc định)</option>
+              <option value="vi">{language === 'vi' ? 'Tiếng Việt (Mặc định)' : 'Tiếng Việt (Default)'}</option>
               <option value="en">English</option>
             </select>
           </div>
           <div className="flex items-center justify-between">
-            <span className="font-medium">Giao diện hiển thị</span>
+            <span className="font-medium">{language === 'vi' ? 'Giao diện hiển thị' : 'Appearance'}</span>
             <button
               type="button"
               onClick={toggleDarkMode}
@@ -81,7 +81,9 @@ export const SettingsModal: React.FC<{ open: boolean; onClose: () => void }> = (
             </button>
           </div>
           <div className="pt-2 border-t border-[var(--skypec-border)] text-xs text-[var(--skypec-ink-muted)]">
-            Trợ lý AI sử dụng khóa API phía máy chủ (Settings &gt; Secrets). Các tính năng mở, sửa, chạy thử, kiểm tra và xuất SCORM hoạt động hoàn toàn ngoại tuyến.
+             {language === 'vi'
+              ? 'Trợ lý AI sử dụng khóa API phía máy chủ. Các tính năng mở, sửa, chạy thử, kiểm tra và xuất SCORM hoạt động ngoại tuyến.'
+              : 'The AI assistant uses a server-side API key. Opening, editing, previewing, validating and exporting SCORM packages work offline.'}
           </div>
         </div>
       </div>

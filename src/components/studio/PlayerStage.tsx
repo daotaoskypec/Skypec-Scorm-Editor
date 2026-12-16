@@ -804,7 +804,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
       }
     >
       {/* Player / Visual Toolbar */}
-      <div className="px-3 py-2 bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div className="stage-tools px-3 py-2 bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1.5">
           {!visualMode && (
             <>
@@ -1016,7 +1016,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
                   }`}
                 >
                   <Save className="w-4 h-4" />
-                  <span>{savingVisual ? 'Đang lưu...' : isVisualDraftDirty(visualDraft) ? 'Lưu*' : 'Lưu'}</span>
+                  <span>{savingVisual ? 'Đang lưu...' : isVisualDraftDirty(visualDraft) ? 'Lưu đối tượng*' : 'Lưu đối tượng'}</span>
                 </button>
               ) : (
                 <span className="font-medium text-[#006C99] truncate max-w-[260px]" title={currentSlideContext?.slideTitle || ''}>
@@ -1123,7 +1123,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
       </div>
 
       {visualMode && (
-        <div className="px-3 py-2 bg-[var(--skypec-surface)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 text-[13px]">
+        <div className="stage-tools stage-insert px-3 py-2 bg-[var(--skypec-surface)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 text-[13px]">
           <div className="flex flex-wrap items-center gap-1">
             <span className="font-semibold text-[var(--skypec-ink-muted)] mr-1">CHÈN ĐỐI TƯỢNG:</span>
             <button
@@ -1175,7 +1175,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
               className="inline-flex items-center gap-1 px-3 py-2 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
             >
               <ImagePlus className="w-4 h-4" />
-              <span>+ Ảnh lên slide</span>
+              <span>+ Ảnh</span>
             </button>
             <button
               type="button"
@@ -1193,7 +1193,7 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
               className="inline-flex items-center gap-1 px-3 py-2 rounded bg-[#E6F2F7] text-[#006C99] font-medium hover:bg-[#D4E9F3] cursor-pointer disabled:opacity-50"
             >
               <Film className="w-4 h-4" />
-              <span>+ Video lên slide</span>
+              <span>+ Video</span>
             </button>
 
             <input
@@ -1256,22 +1256,24 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
               <button
                 type="button"
                 disabled={visualSelection.canMoveUp === false}
+                aria-label="Đưa lên trước"
                 title={visualSelection.canMoveUp === false ? 'Đã ở vị trí đầu khối chứa' : 'Đưa lên trước'}
                 onClick={() => runQuickDomAction('moveUp')}
                 className="inline-flex items-center gap-0.5 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <ArrowUp className="w-4 h-4" />
-                <span>Lên</span>
+                <span className="hidden min-[1500px]:inline">Lên</span>
               </button>
               <button
                 type="button"
                 disabled={visualSelection.canMoveDown === false}
+                aria-label="Đưa xuống sau"
                 title={visualSelection.canMoveDown === false ? 'Đã ở vị trí cuối khối chứa' : 'Đưa xuống sau'}
                 onClick={() => runQuickDomAction('moveDown')}
                 className="inline-flex items-center gap-0.5 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <ArrowDown className="w-4 h-4" />
-                <span>Xuống</span>
+                <span className="hidden min-[1500px]:inline">Xuống</span>
               </button>
               <button
                 type="button"

@@ -175,6 +175,7 @@ export const TimelinePanel: React.FC = () => {
     visualSelection,
     timelineDraft,
     timelineDirty,
+    pendingTimelines,
     timelinePlayheadSec,
     timelinePlaying,
     timelineStrictPreview,
@@ -194,7 +195,7 @@ export const TimelinePanel: React.FC = () => {
   const [durationInputText, setDurationInputText] = useState<string>('10');
   const [durationInputFocused, setDurationInputFocused] = useState<boolean>(false);
 
-  const rulerScrollRef = useRef<HTMLDivElement | null>(null);
+  const laneRef = useRef<HTMLDivElement | null>(null);
   const dragCtxRef = useRef<{
     mode: 'playhead' | 'move' | 'resize-left' | 'resize-right' | 'slide-end';
     selector?: string;
@@ -250,10 +251,10 @@ export const TimelinePanel: React.FC = () => {
       const snap = (v: number) => Math.round(v * 10) / 10;
 
       if (drag.mode === 'playhead') {
-        const lane = rulerScrollRef.current;
+        const lane = laneRef.current;
         if (!lane) return;
         const rect = lane.getBoundingClientRect();
-        const x = ev.clientX - rect.left + lane.scrollLeft;
+        const x = ev.clientX - rect.left;
         st.setTimelinePlayheadSec(Math.max(0, Math.min(slideDur, x / zoom)));
         return;
       }
@@ -334,6 +335,7 @@ export const TimelinePanel: React.FC = () => {
   }, []);
 
   const draft = timelineDraft;
+  const hasUnsavedTiming = timelineDirty || pendingTimelines.length > 0;
   const durationSec = draft?.config.durationSec ?? 10;
 
   useEffect(() => {
@@ -343,9 +345,15 @@ export const TimelinePanel: React.FC = () => {
   }, [durationSec, durationInputFocused]);
 
   const tracks = draft?.tracks ?? [];
+  const [filter, setFilter] = useState('');
+  useEffect(() => setFilter(''), [draft?.slideKey, draft?.filePath]);
+  const query = filter.trim().toLocaleLowerCase();
+  const visibleTracks = query
+    ? tracks.filter(track => (track.label + ' ' + track.selector).toLocaleLowerCase().includes(query))
+    : tracks;
   const selectedTrack: TimelineTrackItem | null = useMemo(
-    () => tracks.find((t) => t.selector === selectedSelector) ?? tracks[0] ?? null,
-    [tracks, selectedSelector]
+    () => visibleTracks.find((t) => t.selector === selectedSelector) ?? visibleTracks[0] ?? null,
+    [visibleTracks, selectedSelector]
   );
 
   // Ruler ticks spaced cleanly according to zoom level (+ 4s trailing extension room for dragging slide end)
@@ -437,7 +445,7 @@ export const TimelinePanel: React.FC = () => {
       className="h-full flex flex-col bg-[var(--skypec-surface)] text-xs select-none"
     >
       {/* Top Transport, Slide Duration & SCORM Video Actions Bar */}
-      <div className="px-3 py-1.5 bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="timeline-tools px-2 py-1 bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
         <div className="flex flex-wrap items-center gap-1.5">
           {/* Transport */}
           <div className="inline-flex items-center gap-1 border border-[var(--skypec-border)] rounded bg-[var(--skypec-surface)] p-0.5">
@@ -673,25 +681,25 @@ export const TimelinePanel: React.FC = () => {
             disabled={!draft || saving}
             onClick={handleSave}
             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-semibold whitespace-nowrap cursor-pointer disabled:opacity-40 ${
-              timelineDirty
+              hasUnsavedTiming
                 ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
                 : 'bg-[#006C99] hover:bg-[#00587D] text-white'
             }`}
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{saving ? 'Đang lưu...' : timelineDirty ? 'Lưu Dòng thời gian*' : 'Lưu Dòng thời gian'}</span>
+            <span>{saving ? 'Đang lưu...' : hasUnsavedTiming ? 'Lưu Dòng thời gian*' : 'Lưu Dòng thời gian'}</span>
           </button>
 
           <ExportButton
             projectId={proj.id}
-            label="Xuất SCORM Video"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0F766E] hover:bg-[#0D625B] text-white font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
+            label="Xuất SCORM ZIP"
+            className="hidden min-[1500px]:inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0F766E] hover:bg-[#0D625B] text-white font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
           />
         </div>
       </div>
 
       {/* Selected Track Precision Strip (ActivePresenter-style properties) */}
-      <div className="px-3 py-1 bg-[var(--skypec-surface)] border-b border-[var(--skypec-border)] flex flex-wrap items-center gap-3 text-[11px] shrink-0">
+      <div className="timeline-fields px-2 py-1 bg-[var(--skypec-surface)] border-b border-[var(--skypec-border)] flex items-center overflow-x-auto gap-3 text-xs shrink-0">
         {selectedTrack ? (
           <>
             <div className="inline-flex items-center gap-1.5 font-semibold text-[#006C99] max-w-[220px] truncate">
@@ -809,11 +817,19 @@ export const TimelinePanel: React.FC = () => {
           </div>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto overflow-x-hidden flex bg-[var(--skypec-canvas)]">
-          {/* Left Sticky Track Headers Column */}
-          <div className="w-[248px] shrink-0 border-r border-[var(--skypec-border)] bg-[var(--skypec-surface)] flex flex-col">
-            <div className="h-[28px] px-2.5 border-b border-[var(--skypec-border)] bg-[var(--skypec-canvas)] flex items-center justify-between sticky top-0 z-20 text-[11px] font-semibold text-[var(--skypec-ink-muted)]">
-              <span className="truncate">ĐỐI TƯỢNG ({tracks.length})</span>
+        <div data-testid="timeline-scroll" className="flex-1 min-h-0 overflow-auto bg-[var(--skypec-canvas)]">
+          {/* Both columns share one scroll origin. Only the labels stay pinned horizontally. */}
+          <div className="flex w-max min-w-full min-h-full">
+          <div className="sticky left-0 z-40 w-[144px] sm:w-[210px] lg:w-[248px] shrink-0 border-r border-[var(--skypec-border)] bg-[var(--skypec-surface)] flex flex-col">
+            <div className="shrink-0 h-[28px] px-2.5 border-b border-[var(--skypec-border)] bg-[var(--skypec-canvas)] flex items-center justify-between sticky top-0 z-20 text-[11px] font-semibold text-[var(--skypec-ink-muted)]">
+              {tracks.length > 5 || filter ? (
+                <>
+                  <input type="search" value={filter} onChange={e => setFilter(e.target.value)}
+                    placeholder="Tìm đối tượng" aria-label="Tìm đối tượng"
+                    className="min-w-0 flex-1 px-1 py-0.5 font-normal rounded border border-[var(--skypec-border)]" />
+                  <span className="mx-1 tabular-nums">{visibleTracks.length}/{tracks.length}</span>
+                </>
+              ) : <span className="truncate">ĐỐI TƯỢNG ({tracks.length})</span>}
               <button
                 type="button"
                 onClick={() => window.dispatchEvent(new CustomEvent('scorm-timeline-rescan'))}
@@ -824,14 +840,14 @@ export const TimelinePanel: React.FC = () => {
                 <RefreshCw className="w-3 h-3" />
               </button>
             </div>
-            {tracks.map((tr) => {
+            {visibleTracks.map((tr) => {
               const isSelected = selectedTrack?.selector === tr.selector;
               return (
                 <div
                   key={tr.selector}
                   data-testid="timeline-track-row"
                   onClick={() => selectTrackRow(tr.selector)}
-                  className={`h-[30px] px-2 border-b border-[var(--skypec-border)] flex items-center justify-between gap-1.5 cursor-pointer transition-colors ${
+                  className={`shrink-0 h-[30px] px-2 border-b border-[var(--skypec-border)] flex items-center justify-between gap-1.5 cursor-pointer transition-colors ${
                     isSelected
                       ? 'bg-[#E6F2F7] dark:bg-[#0C3347]'
                       : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.03]'
@@ -899,9 +915,8 @@ export const TimelinePanel: React.FC = () => {
             })}
           </div>
 
-          {/* Right Scrollable Time Ruler + Bars Canvas */}
-          <div ref={rulerScrollRef} className="flex-1 overflow-x-auto relative bg-[var(--skypec-canvas)]">
-            <div style={{ minWidth: `${trackCanvasWidthPx}px` }} className="relative w-full min-h-full">
+          <div ref={laneRef} style={{ minWidth: trackCanvasWidthPx }} className="relative grow">
+              {visibleTracks.length === 0 && <p className="absolute left-3 top-10">Không tìm thấy đối tượng.</p>}
               {/* Post-duration shaded boundary (ActivePresenter style) */}
               <div
                 style={{ left: `${Math.round(durationSec * timelineZoomPx)}px` }}
@@ -912,11 +927,11 @@ export const TimelinePanel: React.FC = () => {
               <div
                 data-testid="timeline-ruler"
                 onPointerDown={(ev) => {
-                  const lane = rulerScrollRef.current;
+                  const lane = laneRef.current;
                   if (!lane) return;
                   setTimelinePlaying(false);
                   const rect = lane.getBoundingClientRect();
-                  const x = ev.clientX - rect.left + lane.scrollLeft;
+                  const x = ev.clientX - rect.left;
                   setTimelinePlayheadSec(Math.max(0, Math.min(durationSec, x / timelineZoomPx)));
                   dragCtxRef.current = {
                     mode: 'playhead',
@@ -986,7 +1001,7 @@ export const TimelinePanel: React.FC = () => {
                     />
                   ))}
 
-                {tracks.map((tr) => {
+                {visibleTracks.map((tr) => {
                   const isSelected = selectedTrack?.selector === tr.selector;
                   const leftPx = Math.round(tr.startSec * timelineZoomPx);
                   const widthPx = Math.max(16, Math.round(tr.durationSec * timelineZoomPx));
@@ -1103,7 +1118,7 @@ export const TimelinePanel: React.FC = () => {
               >
                 <div className="w-2.5 h-2.5 -ml-[4px] bg-[#E11D48] rotate-45 -mt-0.5 rounded-[1px]" />
               </div>
-            </div>
+          </div>
           </div>
         </div>
       )}

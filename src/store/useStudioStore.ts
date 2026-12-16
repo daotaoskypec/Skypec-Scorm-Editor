@@ -243,6 +243,8 @@ interface StudioState {
   timelineContext: SlideTimelineData | null;
   timelineDraft: SlideTimelineData | null;
   timelineDirty: boolean;
+  // Unsaved timelines of other slides, scoped to the open project.
+  pendingTimelines: SlideTimelineData[];
   timelineUndoStack: SlideTimelineData[];
   timelineRedoStack: SlideTimelineData[];
   timelinePlayheadSec: number;
@@ -336,7 +338,7 @@ interface StudioState {
     snapshot?: VisualCommitSnapshot;
     silent?: boolean;
   }) => Promise<{ ok: boolean; saved: boolean; sourceType?: string; updatedFiles?: string[]; error?: string }>;
-  flushPendingEditsBeforeExport: (
+  flushPendingEdits: (
     projectId?: string
   ) => Promise<{ ok: boolean; savedCount: number; error?: string }>;
 
@@ -346,9 +348,37 @@ interface StudioState {
   performRedo: () => Promise<void>;
 }
 
+function sameTimeline(a: SlideTimelineData | null, b: SlideTimelineData) {
+  return a?.filePath === b.filePath && a.slideKey === b.slideKey;
+}
+
+function timelineChanged(a: SlideTimelineData, b: SlideTimelineData | null) {
+  return JSON.stringify(a) !== JSON.stringify(b);
+}
+
+export function hasPendingEdits(s: StudioState): boolean {
+  const project = s.activeProject;
+  return Boolean(project && (
+    s.timelineDirty || s.pendingTimelines.length || isVisualDraftDirty(s.visualDraft) ||
+    s.openTabs.some(tab => tab.content !== tab.savedContent) ||
+    (s.quizDraft?.projectId === project.project.id && s.quizDraft.dirtyFiles.length) ||
+    (s.manifestDraft?.projectId === project.project.id && s.manifestDraft.dirty) ||
+    project.textSegments.some(seg => s.textDrafts[seg.id] !== undefined && s.textDrafts[seg.id] !== seg.currentText)
+  ));
+}
+
+function preference(key: string, value?: string) {
+  try {
+    if (value !== undefined) localStorage.setItem('studio.' + key, value);
+    return localStorage.getItem('studio.' + key);
+  } catch {
+    return null;
+  }
+}
+
 export const useStudioStore = create<StudioState>((set, get) => ({
-  language: 'vi',
-  darkMode: false,
+  language: preference('language') === 'en' ? 'en' : 'vi',
+  darkMode: preference('theme') === 'dark',
   projects: [],
   loadingProjects: false,
   activeProject: null,
@@ -397,6 +427,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   timelineContext: null,
   timelineDraft: null,
   timelineDirty: false,
+  pendingTimelines: [],
   timelineUndoStack: [],
   timelineRedoStack: [],
   timelinePlayheadSec: 0,
@@ -405,10 +436,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   timelineZoomPx: 56,
   notice: null,
 
-  setLanguage: (language) => set({ language }),
+  setLanguage: (language) => {
+    preference('language', language);
+    set({ language });
+  },
   toggleDarkMode: () =>
     set((s) => {
       const next = !s.darkMode;
+      preference('theme', next ? 'dark' : 'light');
       if (typeof document !== 'undefined') {
         document.documentElement.classList.toggle('dark', next);
       }
@@ -530,6 +565,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         timelineContext: null,
         timelineDraft: null,
         timelineDirty: false,
+        pendingTimelines: [],
         timelineUndoStack: [],
         timelineRedoStack: [],
         timelinePlayheadSec: 0,
@@ -563,6 +599,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       timelineContext: null,
       timelineDraft: null,
       timelineDirty: false,
+      pendingTimelines: [],
       timelineUndoStack: [],
       timelineRedoStack: [],
       timelinePlayheadSec: 0,
@@ -611,6 +648,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         visualDraftRedoStack: [],
         visualOriginalText: '',
         timelineDirty: false,
+        pendingTimelines: [],
         timelineUndoStack: [],
         timelineRedoStack: [],
         timelinePlaying: false,
@@ -1349,28 +1387,27 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         config: normCfg,
         tracks: ctx.tracks.map((tr) => clampTimelineTrack(tr, normCfg.durationSec)),
       };
-      const sameSlide =
-        s.timelineDraft &&
-        s.timelineDraft.slideKey === normCtx.slideKey &&
-        s.timelineDraft.filePath === normCtx.filePath;
-      if (sameSlide && s.timelineDirty && s.timelineDraft) {
-        // Keep edited timings on matching selectors while appending any newly discovered elements
-        const existingBySel = new Map(s.timelineDraft.tracks.map((t) => [t.selector, t]));
-        const mergedTracks = normCtx.tracks.map((t) => existingBySel.get(t.selector) ?? t);
-        return {
-          timelineContext: normCtx,
-          timelineDraft: {
-            ...s.timelineDraft,
-            tracks: mergedTracks,
-          },
-        };
-      }
+      const sameSlide = sameTimeline(s.timelineDraft, normCtx);
+      const pendingTimelines = sameSlide ? s.pendingTimelines
+        : s.pendingTimelines.filter(t => !sameTimeline(t, normCtx));
+      if (!sameSlide && s.timelineDirty && s.timelineDraft) pendingTimelines.push(s.timelineDraft);
+      const edited = sameSlide ? (s.timelineDirty ? s.timelineDraft : null)
+        : s.pendingTimelines.find(t => sameTimeline(t, normCtx));
+      // Keep edited timings while including elements newly discovered in the slide.
+      const bySelector = new Map(edited?.tracks.map(t => [t.selector, t]));
+      const timelineDraft = edited ? {
+        ...edited,
+        tracks: normCtx.tracks.map(t => bySelector.get(t.selector) ?? t),
+      } : cloneDeep(normCtx);
       return {
+        pendingTimelines,
         timelineContext: normCtx,
-        timelineDraft: cloneDeep(normCtx),
-        timelineDirty: false,
-        timelineUndoStack: [],
-        timelineRedoStack: [],
+        timelineDraft,
+        timelineDirty: !!edited && timelineChanged(timelineDraft, normCtx),
+        ...(sameSlide && edited ? {} : {
+          timelineUndoStack: [],
+          timelineRedoStack: [],
+        }),
         ...(sameSlide ? {} : { timelinePlayheadSec: 0, timelinePlaying: false }),
       };
     }),
@@ -1385,15 +1422,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         config: normCfg,
         tracks: nextRaw.tracks.map((tr) => clampTimelineTrack(tr, normCfg.durationSec)),
       };
+      if (!timelineChanged(nextDraft, s.timelineDraft)) return {};
       const now = Date.now();
       const sig = opts?.sig || 'tl';
       const shouldPush =
-        Boolean(opts?.immediateUndo) || now - lastTimelinePushAt > 450 || lastTimelinePushSig !== sig;
+        s.timelineUndoStack.length === 0 || Boolean(opts?.immediateUndo) || now - lastTimelinePushAt > 450 || lastTimelinePushSig !== sig;
       lastTimelinePushAt = now;
       lastTimelinePushSig = sig;
       return {
         timelineDraft: nextDraft,
-        timelineDirty: true,
+        timelineDirty: timelineChanged(nextDraft, s.timelineContext),
         timelinePlayheadSec: Math.max(0, Math.min(normCfg.durationSec, s.timelinePlayheadSec)),
         ...(shouldPush
           ? {
@@ -1432,68 +1470,77 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   saveTimelineDraft: async (opts) => {
     const s = get();
     const ap = s.activeProject;
-    const draft = s.timelineDraft;
-    if (!ap || !draft) return { ok: true, savedCount: 0 };
-    if (opts?.silent && !s.timelineDirty) return { ok: true, savedCount: 0 };
-
+    if (!ap) return { ok: true, savedCount: 0 };
+    const drafts = [...s.pendingTimelines];
+    if (s.timelineDraft && (s.timelineDirty || (!opts?.silent && !drafts.length))) {
+      drafts.push(s.timelineDraft);
+    }
+    let savedCount = 0;
     try {
-      const data = await fetchJson<{
-        ok: boolean;
-        sourceType?: string;
-        config: SlideTimelineData['config'];
-        tracks: SlideTimelineData['tracks'];
-        payload: ActiveProjectData;
-      }>(
-        `/api/projects/${ap.project.id}/timeline`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            filePath: draft.filePath,
-            slideKey: draft.slideKey,
-            config: draft.config,
-            tracks: draft.tracks,
-          }),
-        },
-        'Lỗi lưu Dòng thời gian'
-      );
+      for (const draft of drafts) {
+        if (get().activeProject?.project.id !== ap.project.id) throw new Error('Dự án đang mở đã thay đổi.');
+        const data = await fetchJson<{
+          ok: boolean;
+          sourceType?: string;
+          config: SlideTimelineData['config'];
+          tracks: SlideTimelineData['tracks'];
+          payload: ActiveProjectData;
+        }>(
+          `/api/projects/${ap.project.id}/timeline`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              filePath: draft.filePath,
+              slideKey: draft.slideKey,
+              config: draft.config,
+              tracks: draft.tracks,
+            }),
+          },
+          'Lỗi lưu Dòng thời gian'
+        );
 
-      const savedNorm: SlideTimelineData = {
-        slideKey: draft.slideKey,
-        filePath: draft.filePath,
-        config: normalizeSlideTimelineConfig(data.config || draft.config),
-        tracks: (data.tracks || draft.tracks).map((tr) =>
-          clampTimelineTrack(tr, clampSlideDurationSec((data.config || draft.config).durationSec))
-        ),
-      };
+        const savedNorm: SlideTimelineData = {
+          slideKey: draft.slideKey,
+          filePath: draft.filePath,
+          config: normalizeSlideTimelineConfig(data.config || draft.config),
+          tracks: (data.tracks || draft.tracks).map((tr) =>
+            clampTimelineTrack(tr, clampSlideDurationSec((data.config || draft.config).durationSec))
+          ),
+        };
 
-      set((curr) => ({
-        activeProject: data.payload,
-        timelineContext: savedNorm,
-        timelineDraft: cloneDeep(savedNorm),
-        timelineDirty: false,
-        timelineUndoStack: [],
-        timelineRedoStack: [],
-        openTabs: curr.openTabs.map((t) =>
-          t.content === t.savedContent ? { ...t, stale: true } : t
-        ),
-        playerKey: curr.playerKey + 1,
-        ...(!opts?.silent
-          ? {
-              notice: {
-                type: 'success' as const,
-                text: 'Đã lưu Dòng thời gian — Chạy thử & Xuất SCORM Video sẽ phát tự động theo mốc thời gian.',
-              },
-            }
-          : {}),
-      }));
-      return { ok: true, savedCount: 1 };
+        // The user can move to another slide or continue editing during a save.
+        set(curr => {
+          if (curr.activeProject?.project.id !== ap.project.id) return {};
+          const current = sameTimeline(curr.timelineDraft, draft);
+          const unchanged = current && !timelineChanged(draft, curr.timelineDraft);
+          return {
+            activeProject: data.payload,
+            pendingTimelines: curr.pendingTimelines.filter(t => !sameTimeline(t, draft) || timelineChanged(t, draft)),
+            ...(current ? { timelineContext: savedNorm, timelineDirty: !unchanged } : {}),
+            ...(unchanged ? {
+              timelineDraft: cloneDeep(savedNorm),
+              timelineUndoStack: [],
+              timelineRedoStack: [],
+            } : {}),
+            openTabs: curr.openTabs.map(t => t.content === t.savedContent ? { ...t, stale: true } : t),
+          };
+        });
+        savedCount++;
+      }
+      if (savedCount && get().activeProject?.project.id === ap.project.id) {
+        get().bumpPlayerKey();
+        if (!opts?.silent) {
+          set({ notice: { type: 'success', text: 'Đã lưu dòng thời gian vào bài giảng.' } });
+        }
+      }
+      return { ok: true, savedCount };
     } catch (e) {
       const msg = (e as Error).message;
       if (!opts?.silent) {
         set({ notice: { type: 'error', text: msg } });
       }
-      return { ok: false, savedCount: 0, error: msg };
+      return { ok: false, savedCount, error: msg };
     }
   },
 
@@ -1647,7 +1694,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       }
     }),
 
-  flushPendingEditsBeforeExport: async (targetProjectId) => {
+  flushPendingEdits: async (targetProjectId) => {
     // Wait for any background visual commit triggered on tab/slide switch to settle first
     await visualCommitQueue;
 
@@ -1708,14 +1755,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
 
     // 6. Save any pending Timeline draft
-    if (get().timelineDirty && get().timelineDraft) {
+    if (get().timelineDirty || get().pendingTimelines.length) {
       const tlRes = await get().saveTimelineDraft({ silent: true });
       if (!tlRes.ok) {
-        return { ok: false, savedCount, error: tlRes.error || 'Không thể tự động lưu Dòng thời gian.' };
+        return { ok: false, savedCount: savedCount + tlRes.savedCount, error: tlRes.error || 'Không thể tự động lưu Dòng thời gian.' };
       }
       savedCount += tlRes.savedCount;
     }
 
+    if (get().activeProject?.project.id !== projId || hasPendingEdits(get())) {
+      return { ok: false, savedCount, error: 'Dự án đã thay đổi trong lúc lưu. Hãy kiểm tra và lưu lại.' };
+    }
     return { ok: true, savedCount };
   },
 
@@ -1726,6 +1776,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ undoBusy: true });
     try {
       await visualCommitQueue;
+      // Resetting the workspace would also discard drafts on other slides or tabs.
+      if (get().activeProject?.project.id !== ap.project.id || hasPendingEdits(get())) {
+        set({ notice: { type: 'info', text: 'Hãy lưu các thay đổi đang chờ trước khi dùng lịch sử dự án.' } });
+        return false;
+      }
       const data = await fetchJson<{
         ok: boolean;
         undone: boolean;
@@ -1762,6 +1817,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({ undoBusy: true });
     try {
       await visualCommitQueue;
+      // Resetting the workspace would also discard drafts on other slides or tabs.
+      if (get().activeProject?.project.id !== ap.project.id || hasPendingEdits(get())) {
+        set({ notice: { type: 'info', text: 'Hãy lưu các thay đổi đang chờ trước khi dùng lịch sử dự án.' } });
+        return false;
+      }
       const data = await fetchJson<{
         ok: boolean;
         redone: boolean;
@@ -1812,7 +1872,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         timelineDraft: prev,
         timelineUndoStack: s.timelineUndoStack.slice(0, -1),
         timelineRedoStack: [...s.timelineRedoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.timelineDraft)],
-        timelineDirty: true,
+        timelineDirty: timelineChanged(prev, s.timelineContext),
         notice: { type: 'info', text: 'Đã hoàn tác chỉnh sửa Dòng thời gian.' },
       });
       return;
@@ -1886,7 +1946,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         timelineDraft: next,
         timelineRedoStack: s.timelineRedoStack.slice(0, -1),
         timelineUndoStack: [...s.timelineUndoStack.slice(-(MAX_DRAFT_HISTORY - 1)), cloneDeep(s.timelineDraft)],
-        timelineDirty: true,
+        timelineDirty: timelineChanged(next, s.timelineContext),
         notice: { type: 'info', text: 'Đã làm lại chỉnh sửa Dòng thời gian.' },
       });
       return;

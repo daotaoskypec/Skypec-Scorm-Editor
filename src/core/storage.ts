@@ -1,3 +1,4 @@
+import type { StudioDatabase } from '../database/db.ts';
 import crypto from "node:crypto";
 import fs from 'node:fs';
 import path from 'node:path';
@@ -93,4 +94,32 @@ export function restoreSnapshotSafely(snapshot: string, workspace: string, reind
     }
     fs.rmSync(old,{recursive:true,force:true});
   } finally { fs.rmSync(staged,{recursive:true,force:true}); }
+}
+
+// Older reindexes removed version rows via ON DELETE CASCADE. Reattach only
+// Studio snapshot directories. Never replace existing labels or course files.
+export function recoverSnapshotIndex(db: StudioDatabase, workspacesRoot: string) {
+  const insert = db.db.prepare(
+    `INSERT INTO project_versions (id, project_id, label, kind, file_count, snapshot_dir, created_at)
+     VALUES (?, ?, ?, 'recovered', ?, ?, ?) ON CONFLICT(id) DO NOTHING`
+  );
+  for (const project of db.listProjects()) {
+    const root = path.join(workspacesRoot, project.id, 'snapshots');
+    if (!fs.existsSync(root)) continue;
+    try {
+      if (fs.lstatSync(root).isSymbolicLink() || fs.lstatSync(path.dirname(root)).isSymbolicLink()) continue;
+      const known = new Set(db.listVersions(project.id).map(v => path.resolve(v.snapshotDir)));
+      for (const item of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!item.isDirectory() || !/^snap-(?:\d{13}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(item.name)) continue;
+        const dir = path.resolve(root, item.name);
+        if (known.has(dir)) continue;
+        const entries = fs.readdirSync(dir, { recursive: true, withFileTypes: true });
+        if (entries.some(e => e.isSymbolicLink()) || !entries.some(e => e.isFile() && /^(imsmanifest\.xml|.*\.html?)$/i.test(e.name))) continue;
+        const count = entries.filter(e => e.isFile()).length;
+        insert.run(item.name, project.id, 'Bản chụp tìm lại · ' + item.name.slice(5, 13), count, dir, fs.statSync(dir).mtime.toISOString());
+      }
+    } catch (error) {
+      console.warn('Không thể đọc bản chụp của dự án', project.id, error);
+    }
+  }
 }

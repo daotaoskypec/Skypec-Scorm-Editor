@@ -294,7 +294,7 @@ export interface ProjectVersionSnapshot {
   projectId: string;
   label: string;
   note: string;
-  kind: 'initial_backup' | 'autosave' | 'manual' | 'pre_convert';
+  kind: 'initial_backup' | 'recovered' | 'autosave' | 'manual' | 'pre_convert';
   fileCount: number;
   createdAt: string;
 }

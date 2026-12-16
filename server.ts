@@ -1,6 +1,7 @@
 import {
   treeBytes,
   safeSnapshotPath,
+  recoverSnapshotIndex,
   restoreSnapshotSafely,
   assertStorageQuota,
   cleanupTempStorage,
@@ -472,6 +473,7 @@ function loadFullProjectPayload(projectId: string) {
 }
 
 async function startServer() {
+  recoverSnapshotIndex(db, WORKSPACES_ROOT);
   await ensureSeedFixtures(db, WORKSPACES_ROOT);
 
   const app = express();
@@ -721,7 +723,7 @@ async function startServer() {
         const snapshotsDir = path.join(path.dirname(row.workspacePath), 'snapshots');
         const versions = db.listVersions(p.id);
         for (const v of versions) {
-          if (v.kind === 'initial_backup') continue;
+          if (v.kind === 'initial_backup' || v.kind === 'recovered') continue;
           try {
             if (fs.existsSync(v.snapshotDir)) {
               const target = safeSnapshotPath(snapshotsDir, v.snapshotDir);
@@ -2806,6 +2808,7 @@ async function startServer() {
         var baseSelector = "h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,img,audio,video,button,a,[data-studio-insert-id],[data-edit-id],[data-studio-tl-start],.studio-audio-block,.callout,.card";
         var candNodes = container.querySelectorAll(baseSelector + ",span,div,svg");
         var candArr = [];
+        var parentsWithTracks = new Set();
         for (var ci = 0; ci < candNodes.length; ci++) {
           var cn = candNodes[ci];
           if (!cn || (cn.closest && cn.closest('[data-scorm-ui="1"]'))) continue;
@@ -2826,20 +2829,15 @@ async function startServer() {
           // Skip paragraph nested inside button/callout/studio-audio-block
           if ((cTag === "P" || cTag === "SPAN") && cn.parentElement && cn.parentElement.classList && cn.parentElement.classList.contains("studio-audio-block")) continue;
           candArr.push(cn);
+          for (var ancestor = cn.parentElement; ancestor && ancestor !== container; ancestor = ancestor.parentElement) {
+            if (parentsWithTracks.has(ancestor)) break;
+            parentsWithTracks.add(ancestor);
+          }
         }
         for (var ti = 0; ti < candArr.length; ti++) {
           var tEl = candArr[ti];
           var isAtomic = tEl.hasAttribute("data-studio-insert-id") || tEl.classList.contains("studio-audio-block") || /^(H[1-6]|IMG|AUDIO|VIDEO|BUTTON|A)$/.test(tEl.tagName);
-          if (!isAtomic) {
-            var hasNestedCand = false;
-            for (var tj = 0; tj < candArr.length; tj++) {
-              if (tj !== ti && tEl.contains(candArr[tj])) {
-                hasNestedCand = true;
-                break;
-              }
-            }
-            if (hasNestedCand) continue;
-          }
+          if (!isAtomic && parentsWithTracks.has(tEl)) continue;
           var sel = buildDomSelectorSafe(tEl);
           if (!sel || seenTlSel[sel]) continue;
           seenTlSel[sel] = true;
@@ -2873,7 +2871,6 @@ async function startServer() {
             hidden: hidden,
             locked: locked
           });
-          if (tlTracks.length >= 60) break;
         }
       }
       window.parent.postMessage({

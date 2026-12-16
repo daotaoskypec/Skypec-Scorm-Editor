@@ -162,7 +162,7 @@ export async function importScormZipBuffer(params: {
     });
 
     // Create initial backup snapshot directory
-    const initSnapId = `snap-${Date.now()}`;
+    const initSnapId = `snap-${crypto.randomUUID()}`;
     const initSnapDir = path.join(snapshotsDir, initSnapId);
     fs.cpSync(contentDir, initSnapDir, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
     db.db
@@ -371,13 +371,26 @@ export function indexWorkspaceToDb(params: {
   const sql = db.db;
   sql.exec('BEGIN');
   try {
+    // REPLACE deletes the parent row and cascades to snapshots, history and LMS sessions.
     sql
       .prepare(
-        `INSERT OR REPLACE INTO projects
+        `INSERT INTO projects
          (id, name, course_title, description, scorm_version, schema_version, manifest_path, nested_manifest_warning,
           total_size_bytes, file_count, sco_count, resource_count, vendor_name, vendor_version, vendor_confidence,
           edit_capability, validation_status, error_count, warning_count, source_type, workspace_path, backup_zip_path, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name=excluded.name, course_title=excluded.course_title, description=excluded.description,
+           scorm_version=excluded.scorm_version, schema_version=excluded.schema_version,
+           manifest_path=excluded.manifest_path, nested_manifest_warning=excluded.nested_manifest_warning,
+           total_size_bytes=excluded.total_size_bytes, file_count=excluded.file_count,
+           sco_count=excluded.sco_count, resource_count=excluded.resource_count,
+           vendor_name=excluded.vendor_name, vendor_version=excluded.vendor_version,
+           vendor_confidence=excluded.vendor_confidence, edit_capability=excluded.edit_capability,
+           validation_status=excluded.validation_status, error_count=excluded.error_count,
+           warning_count=excluded.warning_count, source_type=excluded.source_type,
+           workspace_path=excluded.workspace_path, backup_zip_path=excluded.backup_zip_path,
+           updated_at=excluded.updated_at`
       )
       .run(
         project.id,

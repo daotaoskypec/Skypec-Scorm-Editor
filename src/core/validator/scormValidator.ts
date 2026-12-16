@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type {
   ParsedManifest,
@@ -373,7 +374,7 @@ export function runScormValidation(input: ValidatorInput): ValidationReport {
   const info = issues.filter((i) => i.severity === 'Information').length;
 
   return {
-    runId: `val-${Date.now()}`,
+    runId: `val-${randomUUID()}`,
     projectId: input.projectId,
     scormVersion: input.manifest?.scormVersion ?? 'Unknown',
     createdAt: new Date().toISOString(),

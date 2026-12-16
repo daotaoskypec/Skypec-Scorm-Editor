@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { StudioDatabase } from '../../src/database/db.ts';
-import { importScormZipBuffer } from '../../src/core/importer/scormImporter.ts';
+import { recoverSnapshotIndex } from '../../src/core/storage.ts';
+import { importScormZipBuffer, indexWorkspaceToDb } from '../../src/core/importer/scormImporter.ts';
 import { exportWorkspaceAsZip } from '../../src/core/exporter/scormExporter.ts';
 import { buildScorm12FixtureZip } from '../../src/fixtures/fixtureGenerator.ts';
 import {
@@ -354,3 +355,45 @@ test('nested-manifest ZIP skips OS metadata, applies slide overrides inside mani
 });
 
 
+
+test('reindex retains versions and learner state, and missing snapshots can be indexed once', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scorm-versions-'));
+  const db = new StudioDatabase(path.join(tmpDir, 'test.sqlite'));
+  try {
+    const workspacesRoot = path.join(tmpDir, 'workspaces');
+    const { project } = await importScormZipBuffer({
+      db, workspacesRoot, zipBuffer: await buildScorm12FixtureZip(),
+      originalFileName: 'fixture12.zip', sourceType: 'zip',
+    });
+    const row = db.getProjectRow(project.id)!;
+    const versions = db.listVersions(project.id);
+    assert.equal(versions.length, 1);
+    const bookmark = { 'cmi.core.lesson_location': 'slide-2' };
+    db.saveRuntimeValues(project.id, 'learner', 'attempt', 'sco', bookmark);
+    for (let i = 0; i < 2; i++) {
+      indexWorkspaceToDb({
+        db, projectId: project.id, name: row.name, workspacePath: row.workspacePath,
+        backupZipPath: row.backupZipPath, sourceType: row.sourceType,
+      });
+    }
+    assert.deepEqual(db.listVersions(project.id), versions);
+    assert.equal(db.getProjectRow(project.id)!.createdAt, row.createdAt);
+    assert.deepEqual(db.getRuntimeValues(project.id, 'learner', 'attempt', 'sco'), bookmark);
+
+    const snapshots = path.dirname(versions[0].snapshotDir);
+    const orphan = path.join(snapshots, 'snap-1700000000000');
+    fs.cpSync(row.workspacePath, orphan, { recursive: true });
+    fs.mkdirSync(path.join(snapshots, 'snap-1700000000001'));
+    recoverSnapshotIndex(db, workspacesRoot);
+    recoverSnapshotIndex(db, workspacesRoot);
+    const after = db.listVersions(project.id);
+    assert.equal(after.length, 2);
+    assert.deepEqual(after.find(v => v.id === versions[0].id), versions[0]);
+    const recovered = after.find(v => v.kind === 'recovered')!;
+    assert.equal(recovered.snapshotDir, orphan);
+    assert.equal(recovered.fileCount, versions[0].fileCount);
+  } finally {
+    db.db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

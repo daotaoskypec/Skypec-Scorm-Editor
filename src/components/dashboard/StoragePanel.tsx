@@ -25,7 +25,7 @@ const fmtSize = (n: number) => {
 };
 
 export function StoragePanel({ refreshKey }: { refreshKey: string }) {
-  const { setNotice, fetchProjects } = useStudioStore();
+  const { setNotice, fetchProjects, language } = useStudioStore();
   const [data, setData] = useState<Usage | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -85,7 +85,14 @@ export function StoragePanel({ refreshKey }: { refreshKey: string }) {
   const remainingQuota = Math.max(0, quotaBytes - usedBytes);
 
   return (
-    <section className="rounded-lg border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] p-4 space-y-2.5 text-sm">
+    <details className="rounded-lg border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] px-4 text-sm"
+      open={Boolean(error || usedPct >= 85 || (data && data.freeBytes < 512 * 1024 * 1024))}>
+      <summary className="cursor-pointer py-2.5 font-semibold">
+        <HardDrive className="inline w-4 h-4 mr-2" />
+        {language === 'vi' ? 'Dung lượng lưu trữ' : 'Storage'} · {fmtSize(usedBytes)} / {fmtSize(quotaBytes)}
+        <progress className="ml-4 w-32 h-2 accent-[#006C99]" max={quotaBytes} value={Math.min(usedBytes, quotaBytes)} />
+      </summary>
+      <section className="pb-4 space-y-2.5 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <HardDrive className="w-4 h-4 text-[#006C99]" />
@@ -144,7 +151,6 @@ export function StoragePanel({ refreshKey }: { refreshKey: string }) {
           </div>
 
           <div className="space-y-1">
-            <progress className="w-full h-2" max={quotaBytes} value={Math.min(usedBytes, quotaBytes)} />
             {usedPct >= 85 && (
               <p role="alert" className="text-xs text-[#B91C1C]">
                 Cảnh báo: dung lượng Studio đã dùng {usedPct}% giới hạn 2 GB. Hãy dọn bản chụp cũ hoặc xóa khóa học không dùng.
@@ -191,6 +197,7 @@ export function StoragePanel({ refreshKey }: { refreshKey: string }) {
           </p>
         </>
       )}
-    </section>
+      </section>
+    </details>
   );
 }

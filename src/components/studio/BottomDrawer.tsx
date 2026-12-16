@@ -17,10 +17,11 @@ export const BottomDrawer: React.FC = () => {
     consoleLogs,
     timelineDraft,
     timelineDirty,
+    pendingTimelines,
   } = useStudioStore();
 
   const [logFilter, setLogFilter] = useState('');
-  const [timelineHeight, setTimelineHeight] = useState(270);
+  const [timelineHeight, setTimelineHeight] = useState(() => Math.min(270, Math.max(190, Math.round(window.innerHeight * 0.28))));
   const resizeDragRef = useRef<{ startY: number; startH: number } | null>(null);
 
   useEffect(() => {
@@ -98,7 +99,7 @@ export const BottomDrawer: React.FC = () => {
       )}
 
       {/* Drawer Header */}
-      <div className="px-3 py-1.5 bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] flex items-center justify-between gap-2 text-xs">
+      <div className="px-2 py-1 bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1 overflow-x-auto">
           <button
             type="button"
@@ -110,7 +111,7 @@ export const BottomDrawer: React.FC = () => {
           >
             <Clock className="w-3.5 h-3.5" />
             <span>
-              Dòng thời gian ({trackCount}){timelineDirty ? ' *' : ''}
+              Dòng thời gian ({trackCount}){timelineDirty || pendingTimelines.length ? ' *' : ''}
             </span>
           </button>
           <button
@@ -142,7 +143,7 @@ export const BottomDrawer: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           {bottomTab === 'runtime' && bottomOpen && (
             <>
               <input
@@ -182,7 +183,7 @@ export const BottomDrawer: React.FC = () => {
 
       {bottomOpen && (
         <div
-          style={{ height: bottomTab === 'timeline' ? `${timelineHeight}px` : '190px' }}
+          style={{ height: bottomTab === 'timeline' ? `min(${timelineHeight}px, 46dvh)` : 'min(190px, 34dvh)' }}
           className={`bg-[var(--skypec-canvas)] text-xs ${
             bottomTab === 'timeline' ? 'overflow-hidden' : 'overflow-y-auto font-mono'
           }`}

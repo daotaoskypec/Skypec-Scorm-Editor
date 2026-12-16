@@ -14,14 +14,14 @@ export function ExportButton({
 }) {
   const [phase, setPhase] = useState<'idle' | 'saving' | 'exporting'>('idle');
   const setNotice = useStudioStore((s) => s.setNotice);
-  const flushPendingEditsBeforeExport = useStudioStore((s) => s.flushPendingEditsBeforeExport);
+  const flushPendingEdits = useStudioStore((s) => s.flushPendingEdits);
   const busy = phase !== 'idle';
 
   async function run() {
     if (busy) return;
     setPhase('saving');
     try {
-      const flush = await flushPendingEditsBeforeExport(projectId);
+      const flush = await flushPendingEdits(projectId);
       if (!flush.ok) {
         setNotice({
           type: 'error',
@@ -76,7 +76,7 @@ export function ExportButton({
   }
 
   return (
-    <button type="button" disabled={busy} onClick={run} className={className}>
+    <button type="button" aria-label={label} title={label} disabled={busy} onClick={run} className={className}>
       <Download className="w-4 h-4" />
       <span>
         {phase === 'saving' ? 'Đang lưu thay đổi…' : phase === 'exporting' ? 'Đang đóng gói…' : label}

@@ -320,6 +320,8 @@ export const RightInspector: React.FC = () => {
 
   const createSnapshot = async () => {
     try {
+      const saved = await useStudioStore.getState().flushPendingEdits(proj.id);
+      if (!saved.ok) throw new Error(saved.error || 'Không thể lưu trước khi chụp phiên bản.');
       const data = await fetchJson<{ versions: typeof activeProject.versions }>(
         `/api/projects/${proj.id}/versions`,
         {
@@ -329,7 +331,9 @@ export const RightInspector: React.FC = () => {
         },
         'Không thể tạo bản chụp phiên bản mới.'
       );
-      setActiveProjectPayload({ ...activeProject, versions: data.versions });
+      const current = useStudioStore.getState().activeProject;
+      if (current?.project.id !== proj.id) return;
+      setActiveProjectPayload({ ...current, versions: data.versions });
       setSnapLabel('');
       setNotice({ type: 'success', text: 'Đã tạo bản chụp phiên bản mới.' });
     } catch (e) {

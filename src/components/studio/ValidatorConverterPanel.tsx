@@ -20,7 +20,7 @@ export const ValidatorConverterPanel: React.FC = () => {
     activeProject,
     setActiveProjectPayload,
     resetWorkspaceAfterMutation,
-    flushPendingEditsBeforeExport,
+    flushPendingEdits,
     openProject,
     openFileInCodeEditor,
     setCenterTab,
@@ -77,7 +77,7 @@ export const ValidatorConverterPanel: React.FC = () => {
   const runValidation = async () => {
     setValidating(true);
     try {
-      const flush = await flushPendingEditsBeforeExport(proj.id);
+      const flush = await flushPendingEdits(proj.id);
       if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi kiểm tra.');
       const data = await fetchJson<{
         report: ValidationReport;
@@ -98,7 +98,7 @@ export const ValidatorConverterPanel: React.FC = () => {
   const autoRepair = async () => {
     setValidating(true);
     try {
-      const flush = await flushPendingEditsBeforeExport(proj.id);
+      const flush = await flushPendingEdits(proj.id);
       if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi sửa lỗi.');
       const data = await fetchJson<{
         changes: string[];
@@ -126,7 +126,7 @@ export const ValidatorConverterPanel: React.FC = () => {
   const fixNestedManifest = async () => {
     setValidating(true);
     try {
-      const flush = await flushPendingEditsBeforeExport(proj.id);
+      const flush = await flushPendingEdits(proj.id);
       if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi di chuyển manifest.');
       const data = await fetchJson<{ payload?: NonNullable<typeof activeProject> }>(
         `/api/projects/${proj.id}/fix-nested-manifest`,
@@ -179,7 +179,7 @@ export const ValidatorConverterPanel: React.FC = () => {
 
   const analyzeConversion = async () => {
     try {
-      const flush = await flushPendingEditsBeforeExport(proj.id);
+      const flush = await flushPendingEdits(proj.id);
       if (!flush.ok) {
         setNotice({ type: 'error', text: flush.error || 'Không thể lưu chỉnh sửa đang chờ.' });
         return;
@@ -202,7 +202,7 @@ export const ValidatorConverterPanel: React.FC = () => {
   const executeConversion = async () => {
     setConverting(true);
     try {
-      const flush = await flushPendingEditsBeforeExport(proj.id);
+      const flush = await flushPendingEdits(proj.id);
       if (!flush.ok) throw new Error(flush.error || 'Không thể lưu chỉnh sửa đang chờ trước khi chuyển đổi.');
       const data = await fetchJson<{ convertedProject: { id: string } }>(
         `/api/projects/${proj.id}/convert/execute`,

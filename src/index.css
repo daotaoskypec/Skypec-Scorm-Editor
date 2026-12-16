@@ -76,3 +76,65 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(0, 108, 153, 0.55);
 }
+
+/* Keep the slide visible when the workbench is narrower than the toolbars. */
+.studio-pane { flex: none; }
+.studio-pane > aside { height: 100%; max-width: 90vw; }
+.pane-toggle {
+  flex: none;
+  padding: 6px;
+  border-radius: 5px;
+  color: var(--skypec-ink-muted);
+  cursor: pointer;
+}
+.pane-toggle:hover, .pane-toggle[aria-expanded=true] {
+  background: var(--skypec-blue-soft);
+  color: var(--skypec-blue);
+}
+.stage-tools, .timeline-tools, .timeline-fields {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: thin;
+}
+.stage-tools { padding: 5px 8px; }
+.stage-tools > div, .stage-tools > div > div, .timeline-tools > div {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.timeline-fields > * { flex: none; }
+.stage-tools button, .stage-tools select { padding: 5px 7px; }
+.stage-tools button { font-size: 12px; }
+.stage-tools button:has(> svg:only-child) { padding: 4px; }
+.stage-tools [aria-label="Chọn SCO"] { max-width: 150px; }
+@media (max-width: 1499px) {
+  .stage-tools :is(button[title="Chuyển về slide trước"],button[title="Chuyển sang slide tiếp theo"]) span,
+  .stage-tools .truncate[title], .stage-insert > div > span:first-child { display: none; }
+  .stage-tools > div > div { gap: 3px; }
+  .stage-tools button, .stage-tools select { padding-inline: 5px; }
+  .stage-insert select { width: 107px; }
+  .timeline-tools > div { gap: 5px; }
+  .workbench-tabs > div button { padding-inline: 7px; }
+}
+@media (max-width: 1199px) {
+  .studio-header { gap: 8px; padding-inline: 8px; }
+  .studio-header > div:first-child > img, .studio-header > div:first-child > div:last-child > span:last-child { display: none; }
+  .studio-header button { padding-inline: 6px; }
+  .project-table :is(th,td):nth-child(3), .project-table :is(th,td):nth-child(6) { display: none; }
+}
+@media (max-width: 999px) {
+  .studio-pane { position: absolute; top: 0; bottom: 0; z-index: 41; box-shadow: 0 6px 18px #0002; }
+  .studio-header > div:first-child { min-width: 30px; }
+  .studio-actions { gap: 3px; }
+  .studio-actions button { padding-inline: 5px; }
+  .studio-header > div:first-child :is(span,div) { display: none; }
+  .studio-actions > button > span, .studio-actions > div > button > span { display: none; }
+  .project-table :is(th,td):nth-child(4), .project-table :is(th,td):nth-child(8) { display: none; }
+}
+@media (max-width: 640px) {
+  .project-table :is(th,td):nth-child(2), .project-table :is(th,td):nth-child(5),
+  .project-table :is(th,td):nth-child(7) { display: none; }
+  .project-table td:first-child { overflow-wrap: anywhere; }
+  .project-table :is(td,th) { padding: 8px; }
+}

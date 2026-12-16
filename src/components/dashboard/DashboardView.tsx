@@ -119,11 +119,11 @@ export const DashboardView: React.FC<{
   }, [projects]);
 
   return (
-    <main className="flex-1 overflow-y-auto bg-[var(--skypec-surface)] px-6 py-6">
-      <div className="max-w-[1320px] mx-auto space-y-6">
+    <main className="flex-1 overflow-y-auto bg-[var(--skypec-surface)] p-3 sm:p-4">
+      <div className="max-w-[1320px] mx-auto space-y-4">
         <StoragePanel refreshKey={projects.map(p=>p.id).join(',')} />
         {/* Top Hero / Dropzone + Summary Strip */}
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -136,21 +136,21 @@ export const DashboardView: React.FC<{
               const file = e.dataTransfer.files?.[0];
               if (file) handleUploadZip(file);
             }}
-            className={`lg:col-span-2 rounded-lg border-2 border-dashed p-6 flex flex-col justify-between transition-colors bg-[var(--skypec-canvas)] ${
+            className={`lg:col-span-2 rounded-lg border-2 border-dashed p-4 flex flex-col justify-between transition-colors bg-[var(--skypec-canvas)] ${
               dragging ? 'border-[#006C99] bg-[#E6F2F7]/50' : 'border-[var(--skypec-border)]'
             }`}
           >
             <div className="space-y-2">
-              <div className="inline-flex items-center gap-3 rounded-md bg-white px-3 py-2 mb-2"><img src="/brand/skypec-color.png" alt="SKYPEC – Vietnam Air Petro" className="h-12 w-auto object-contain" /><span className="border-l border-slate-200 pl-3 text-xs font-semibold tracking-wide text-[#006C99]">E-LEARNING STUDIO</span></div>
+              <div className="hidden 2xl:inline-flex items-center gap-3 rounded-md bg-white px-3 py-2 mb-2"><img src="/brand/skypec-color.png" alt="SKYPEC – Vietnam Air Petro" className="h-12 w-auto object-contain" /><span className="border-l border-slate-200 pl-3 text-xs font-semibold tracking-wide text-[#006C99]">E-LEARNING STUDIO</span></div>
               <h1 className="font-display text-2xl font-bold text-[var(--skypec-ink)]">
-                Quản lý &amp; Biên tập Gói SCORM Chuẩn LMS
+                {t(language, 'manageCourses')}
               </h1>
               <p className="text-sm text-[var(--skypec-ink-muted)] max-w-2xl">
-                {t(language, 'dropZipHint')}. Hỗ trợ SCORM 1.2, 2004 3rd/4th Edition và đóng gói HTML5.
+                {t(language, 'dropZipHint')}. {t(language, 'supportedPackages')}
               </p>
             </div>
 
-            <div className="mt-5 flex flex-wrap items-center gap-3">
+            <div className="mt-3 flex flex-wrap items-center gap-3">
               <input
                 ref={(el) => {
                   dropInputRef.current = el;
@@ -196,25 +196,25 @@ export const DashboardView: React.FC<{
                 </button>
               )}
             </div>
-            <p className="mt-4 text-xs text-[var(--skypec-ink-muted)]">{t(language, 'offlineNotice')}</p>
+            <p className="mt-2 text-xs text-[var(--skypec-ink-muted)]">{t(language, 'offlineNotice')}</p>
           </div>
 
           {/* 4-metric workspace summary */}
-          <div className="rounded-lg border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] p-6 flex flex-col justify-between">
+          <div className="rounded-lg border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] p-4 flex flex-col justify-between">
             <h2 className="font-display text-sm font-semibold text-[var(--skypec-ink-muted)]">
-              Tổng quan Workspace
+              {t(language, 'workspaceOverview')}
             </h2>
             <dl className="grid grid-cols-2 gap-4 my-3">
               <div>
-                <dt className="text-xs text-[var(--skypec-ink-muted)]">Gói khóa học</dt>
+                <dt className="text-xs text-[var(--skypec-ink-muted)]">{t(language, 'coursePackages')}</dt>
                 <dd className="text-2xl font-bold tabular-nums text-[var(--skypec-ink)]">{stats.total}</dd>
               </div>
               <div>
-                <dt className="text-xs text-[var(--skypec-ink-muted)]">Tổng số SCO</dt>
+                <dt className="text-xs text-[var(--skypec-ink-muted)]">{t(language, 'scoTotal')}</dt>
                 <dd className="text-2xl font-bold tabular-nums text-[var(--skypec-ink)]">{stats.totalScos}</dd>
               </div>
               <div>
-                <dt className="text-xs text-[var(--skypec-ink-muted)]">Gói có lỗi chuẩn</dt>
+                <dt className="text-xs text-[var(--skypec-ink-muted)]">{t(language, 'invalidPackages')}</dt>
                 <dd
                   className={`text-2xl font-bold tabular-nums ${
                     stats.withErrors > 0 ? 'text-[#B91C1C]' : 'text-[#15803D]'
@@ -224,14 +224,14 @@ export const DashboardView: React.FC<{
                 </dd>
               </div>
               <div>
-                <dt className="text-xs text-[var(--skypec-ink-muted)]">Dung lượng lưu trữ</dt>
+                <dt className="text-xs text-[var(--skypec-ink-muted)]">{t(language, 'storageUsed')}</dt>
                 <dd className="text-xl font-bold tabular-nums text-[var(--skypec-ink)]">
                   {formatBytes(stats.totalBytes)}
                 </dd>
               </div>
             </dl>
             <div className="text-xs text-[var(--skypec-ink-muted)] border-t border-[var(--skypec-border)] pt-3">
-              CSDL SQLite cục bộ · Kiểm tra Zip Slip / XXE tự động
+              {t(language, 'databaseInfo')}
             </div>
           </div>
         </section>
@@ -278,7 +278,7 @@ export const DashboardView: React.FC<{
 
           {loadingProjects ? (
             <div className="p-8 text-center text-sm text-[var(--skypec-ink-muted)]">
-              Đang tải danh sách dự án từ SQLite...
+              {t(language, 'loadingProjects')}
             </div>
           ) : filtered.length === 0 ? (
             <div className="p-10 text-center space-y-2">
@@ -287,18 +287,18 @@ export const DashboardView: React.FC<{
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-sm">
+              <table className="project-table w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-[var(--skypec-border)] bg-[var(--skypec-surface)] text-xs font-semibold text-[var(--skypec-ink-muted)]">
                     <th className="py-2.5 px-4">{t(language, 'courseName')}</th>
-                    <th className="py-2.5 px-3">Chuẩn</th>
+                    <th className="py-2.5 px-3">{t(language, 'standard')}</th>
                     <th className="py-2.5 px-3">{t(language, 'authoringTool')}</th>
                     <th className="py-2.5 px-3 text-right">{t(language, 'scos')}</th>
                     <th className="py-2.5 px-3 text-right">{t(language, 'size')}</th>
                     <th className="py-2.5 px-3">{t(language, 'editCapability')}</th>
                     <th className="py-2.5 px-3">{t(language, 'validation')}</th>
                     <th className="py-2.5 px-3">{t(language, 'updated')}</th>
-                    <th className="py-2.5 px-4 text-right">Thao tác</th>
+                    <th className="py-2.5 px-4 text-right">{t(language, 'actions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--skypec-border)]">
@@ -307,7 +307,7 @@ export const DashboardView: React.FC<{
                       <td className="py-3 px-4">
                         <div className="font-semibold text-[var(--skypec-ink)]">{p.courseTitle}</div>
                         <div className="text-xs text-[var(--skypec-ink-muted)]">
-                          {p.name} · {p.fileCount} tệp · {p.resourceCount} tài nguyên
+                          {p.name} · {p.fileCount} {language === 'vi' ? 'tệp' : 'files'} · {p.resourceCount} {language === 'vi' ? 'tài nguyên' : 'resources'}
                         </div>
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap font-mono text-xs">{p.scormVersion}</td>
@@ -323,17 +323,17 @@ export const DashboardView: React.FC<{
                         {p.errorCount > 0 ? (
                           <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B91C1C]">
                             <XCircle className="w-3.5 h-3.5" />
-                            <span>{p.errorCount} lỗi</span>
+                            <span>{p.errorCount} {language === 'vi' ? 'lỗi' : 'errors'}</span>
                           </span>
                         ) : p.warningCount > 0 ? (
                           <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B45309]">
                             <AlertTriangle className="w-3.5 h-3.5" />
-                            <span>{p.warningCount} cảnh báo</span>
+                            <span>{p.warningCount} {language === 'vi' ? 'cảnh báo' : 'warnings'}</span>
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Hợp lệ</span>
+                            <span>{t(language, 'valid')}</span>
                           </span>
                         )}
                       </td>

@@ -6,6 +6,8 @@ import {
   HelpCircle,
   Image as ImageIcon,
   Layers,
+  PanelLeft,
+  PanelRight,
   Play,
   ShieldCheck,
   Type,
@@ -32,6 +34,7 @@ import { BottomDrawer } from './components/studio/BottomDrawer.tsx';
 export default function App() {
   const {
     language,
+    darkMode,
     activeProject,
     loadingProject,
     centerTab,
@@ -43,10 +46,51 @@ export default function App() {
     setNotice,
   } = useStudioStore();
 
+  const [width, setWidth] = useState(window.innerWidth);
+  const [leftPreference, setLeftPreference] = useState<boolean>();
+  const [rightPreference, setRightPreference] = useState<boolean>();
+  const compact = width < 1000;
+  const leftOpen = leftPreference ?? (width >= (centerTab === 'visual' ? 1450 : 1200));
+  const rightOpen = rightPreference ?? !compact;
+  const toggleRight = (open: boolean) => {
+    setRightPreference(open);
+    if (compact && open) setLeftPreference(false);
+  };
+
+  useEffect(() => {
+    const resize = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  useEffect(() => {
+    setLeftPreference(undefined);
+    setRightPreference(undefined);
+  }, [compact, activeProject?.project.id]);
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    document.documentElement.lang = language;
+  }, [darkMode, language]);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [html5ModalOpen, setHtml5ModalOpen] = useState(false);
+
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+      if (guideOpen || settingsOpen || html5ModalOpen) {
+        setGuideOpen(false);
+        setSettingsOpen(false);
+        setHtml5ModalOpen(false);
+      } else if (compact && !document.querySelector('[role="dialog"]')) {
+        setLeftPreference(false);
+        setRightPreference(false);
+      }
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [compact, guideOpen, settingsOpen, html5ModalOpen]);
 
   useEffect(() => {
     fetchProjects();
@@ -127,8 +171,9 @@ export default function App() {
   ];
 
   return (
-    <div className="h-screen flex flex-col bg-[var(--skypec-surface)] text-[var(--skypec-ink)] overflow-hidden">
+    <div className="h-dvh flex flex-col bg-[var(--skypec-surface)] text-[var(--skypec-ink)] overflow-hidden">
       <HeaderBar
+        onShowInspector={() => toggleRight(true)}
         onOpenZipClick={() => fileInputRef.current?.click()}
         onOpenHtml5Modal={() => setHtml5ModalOpen(true)}
         onOpenGuide={() => setGuideOpen(true)}
@@ -164,12 +209,24 @@ export default function App() {
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="flex-1 flex min-h-0 overflow-hidden">
-            <LeftSidebar />
+          <div className="relative flex-1 flex min-h-0 overflow-hidden">
+            {compact && (leftOpen || rightOpen) && (
+              <button aria-label="Đóng bảng bên" className="absolute inset-0 z-40 bg-black/30"
+                onClick={() => { setLeftPreference(false); setRightPreference(false); }} />
+            )}
+            <div id="file-panel" hidden={!leftOpen} className="studio-pane left-0">
+              <LeftSidebar />
+            </div>
 
             {/* Center Workbench */}
             <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--skypec-canvas)]">
-              <div className="flex items-center gap-0.5 px-2 border-b border-[var(--skypec-border)] bg-[var(--skypec-surface)] overflow-x-auto shrink-0">
+              <div className="workbench-tabs flex items-center px-1 border-b border-[var(--skypec-border)] bg-[var(--skypec-surface)] shrink-0">
+                <button className="pane-toggle" aria-controls="file-panel" aria-expanded={leftOpen}
+                  title={leftOpen ? 'Thu gọn bảng tệp' : 'Mở bảng tệp'} onClick={() => {
+                    setLeftPreference(!leftOpen);
+                    if (compact) setRightPreference(false);
+                  }}><PanelLeft size={17} /></button>
+                <div className="flex flex-1 min-w-0 overflow-x-auto">
                 {centerTabs.map((tab) => {
                   const Icon = tab.icon;
                   const active = centerTab === tab.id;
@@ -189,6 +246,10 @@ export default function App() {
                     </button>
                   );
                 })}
+                </div>
+                <button className="pane-toggle" aria-controls="inspector-panel" aria-expanded={rightOpen}
+                  title={rightOpen ? 'Thu gọn bảng thuộc tính' : 'Mở bảng thuộc tính'}
+                  onClick={() => toggleRight(!rightOpen)}><PanelRight size={17} /></button>
               </div>
 
               <div className="flex-1 min-h-0 overflow-hidden">
@@ -205,7 +266,9 @@ export default function App() {
               </div>
             </main>
 
-            <RightInspector />
+            <div id="inspector-panel" hidden={!rightOpen} className="studio-pane right-0">
+              <RightInspector />
+            </div>
           </div>
 
           <BottomDrawer />
