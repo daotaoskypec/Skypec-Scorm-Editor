@@ -3,6 +3,8 @@ import {
   ArrowDown,
   ArrowUp,
   Bold,
+  ChevronDown,
+  ChevronRight,
   Crop,
   Eye,
   EyeOff,
@@ -13,13 +15,16 @@ import {
   Italic,
   Layers,
   MousePointerClick,
+  Palette,
   Play,
   RotateCcw,
   Save,
   Sliders,
+  SlidersHorizontal,
   Sparkles,
   Terminal,
   Trash2,
+  Type,
   Underline,
   Upload,
 } from 'lucide-react';
@@ -45,6 +50,58 @@ import { ImageCropModal } from './ImageCropModal.tsx';
 function postToVisualSandbox(message: unknown) {
   const frame = document.querySelector<HTMLIFrameElement>('iframe[data-visual-sandbox="1"]');
   frame?.contentWindow?.postMessage(message, '*');
+}
+
+function InspectorSection({
+  title,
+  summary,
+  icon,
+  open,
+  onToggle,
+  testId,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  icon: React.ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  testId?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      className="border border-[var(--skypec-border)] rounded bg-[var(--skypec-surface)] overflow-hidden"
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left bg-[var(--skypec-canvas)]/70 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-pointer transition-colors"
+      >
+        <span className="inline-flex items-center gap-1.5 font-semibold text-xs text-[#006C99] min-w-0">
+          {open ? (
+            <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--skypec-ink-muted)]" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--skypec-ink-muted)]" />
+          )}
+          {icon}
+          <span className="truncate">{title}</span>
+        </span>
+        {summary && (
+          <span className="text-[11px] text-[var(--skypec-ink-muted)] truncate max-w-[110px] tabular-nums shrink-0">
+            {summary}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="p-2.5 space-y-2.5 border-t border-[var(--skypec-border)]">
+          {children}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export const RightInspector: React.FC = () => {
@@ -90,6 +147,26 @@ export const RightInspector: React.FC = () => {
   const [aiOutput, setAiOutput] = useState('');
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [cropTargetPath, setCropTargetPath] = useState<string | null>(null);
+  const [motionCategory, setMotionCategory] = useState<'all' | 'entrance' | 'emphasis' | 'exit'>('all');
+  const [openSections, setOpenSections] = useState<{
+    content: boolean;
+    motion: boolean;
+    hover: boolean;
+    filters: boolean;
+    appearance: boolean;
+    layout: boolean;
+  }>({
+    content: true,
+    motion: true,
+    hover: false,
+    filters: false,
+    appearance: false,
+    layout: false,
+  });
+
+  const toggleSection = (key: keyof typeof openSections) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const voiceUpRef = useRef<HTMLInputElement | null>(null);
   const imageUpRef = useRef<HTMLInputElement | null>(null);
@@ -443,511 +520,498 @@ export const RightInspector: React.FC = () => {
           <div className="space-y-3">
             <h3 className="font-display font-semibold text-sm">Thuộc tính &amp; Bố cục phần tử</h3>
             {visualSelection && visualDraft ? (
-              <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-2.5">
-                <div className="font-mono text-[13px] text-[#006C99] font-semibold break-all">
-                  &lt;{visualSelection.tagName}&gt; · {visualSelection.selector}
-                </div>
-                <div className="text-[13px] text-[var(--skypec-ink-muted)]">
-                  Mức hỗ trợ: <strong>{visualSelection.capability}</strong>
-                </div>
-
-                {visualSelection.tagName === 'img' && (() => {
-                  const imgRelPath = resolveWorkspaceImagePath(
-                    visualSelection.attributes?.src,
-                    visualFilePath || currentSlideContext?.filePath,
-                    proj.id
-                  );
-                  if (!imgRelPath || !isCroppableRasterImagePath(imgRelPath)) return null;
-                  return (
-                    <div className="p-2.5 rounded border border-[#B8D8E6] bg-[#E6F2F7]/50 flex items-center justify-between gap-2">
-                      <span className="font-mono text-[12px] text-[var(--skypec-ink)] truncate" title={imgRelPath}>
-                        {imgRelPath.split('/').pop()}
-                      </span>
-                      <button
-                        type="button"
-                        data-testid="inspector-crop-btn"
-                        onClick={() => setCropTargetPath(imgRelPath)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <Crop className="w-3.5 h-3.5" />
-                        <span>Cắt ảnh</span>
-                      </button>
-                    </div>
-                  );
-                })()}
-
-                <div>
-                  <label className="block font-medium mb-1">
-                    Nội dung chữ
-                    {visualSelection.textEditable === false && (
-                      <span className="ml-1.5 text-[11px] font-normal text-[#B45309]">
-                        (Khối chứa nhiều phần tử con — nhấp trực tiếp vào dòng chữ/tiêu đề để sửa)
-                      </span>
-                    )}
-                  </label>
-                  <textarea
-                    rows={2}
-                    disabled={visualSelection.textEditable === false}
-                    value={visualSelection.textEditable === false ? '' : visualDraft.textContent}
-                    placeholder={
-                      visualSelection.textEditable === false
-                        ? 'Phần tử này đang bọc nhiều khối nội dung con. Hãy nhấp trực tiếp vào đoạn văn bản hoặc tiêu đề bên trong.'
-                        : undefined
+              (() => {
+                const effectCfg = parseEffectConfigFromElement(
+                  {
+                    animation: visualDraft.animation,
+                    transform: visualDraft.transform,
+                    filter: visualDraft.filter,
+                  },
+                  {
+                    ...(visualSelection.attributes || {}),
+                    ...(visualDraft.changedAttributes || {}),
+                  }
+                );
+                const applyElementEffect = (
+                  partial: Partial<ElementEffectConfig>,
+                  kind: 'motion' | 'hover' | 'transform' | 'filter' | 'reset'
+                ) => {
+                  const nextCfg: ElementEffectConfig = { ...effectCfg, ...partial };
+                  if (partial.preset && partial.preset !== effectCfg.preset) {
+                    const meta = STUDIO_MOTION_EFFECTS.find((m) => m.id === partial.preset);
+                    if (meta) {
+                      nextCfg.loop = meta.defaultLoop;
+                      nextCfg.durationSec = meta.defaultDurationSec;
                     }
-                    onChange={(e) => updateVisualDraft({ textContent: e.target.value })}
-                    style={{
-                      fontWeight: visualDraft.fontWeight,
-                      fontStyle: visualDraft.fontStyle,
-                      textDecoration: visualDraft.textDecoration,
-                    }}
-                    className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] disabled:opacity-60 disabled:cursor-not-allowed"
-                  />
-                </div>
+                  }
+                  const effectPatch = buildEffectPatchFromConfig(nextCfg);
+                  const draftPatch: Partial<VisualDraft> = {};
+                  if (kind === 'motion' || kind === 'reset') {
+                    draftPatch.animation = effectPatch.styles.animation;
+                  }
+                  if (kind === 'transform' || kind === 'reset') {
+                    draftPatch.transform = effectPatch.styles.transform;
+                  }
+                  if (kind === 'filter' || kind === 'reset') {
+                    draftPatch.filter = effectPatch.styles.filter;
+                  }
+                  if (kind === 'hover' || kind === 'reset') {
+                    draftPatch.changedAttributes = effectPatch.attributes;
+                  }
+                  updateVisualDraft(draftPatch);
+                };
 
-                {(visualSelection.tagName === 'button' ||
+                const entranceEffects = STUDIO_MOTION_EFFECTS.filter((m) => m.category === 'entrance');
+                const emphasisEffects = STUDIO_MOTION_EFFECTS.filter((m) => m.category === 'emphasis');
+                const exitEffects = STUDIO_MOTION_EFFECTS.filter((m) => m.category === 'exit');
+                const activeMotionMeta = STUDIO_MOTION_EFFECTS.find((m) => m.id === effectCfg.preset);
+                const activeHoverMeta = STUDIO_HOVER_EFFECTS.find((h) => h.id === effectCfg.hover);
+
+                const activeFilterCount =
+                  (effectCfg.rotateDeg !== 0 ? 1 : 0) +
+                  (effectCfg.scalePct !== 100 ? 1 : 0) +
+                  (effectCfg.blurPx > 0 ? 1 : 0) +
+                  (effectCfg.brightnessPct !== 100 ? 1 : 0) +
+                  (effectCfg.contrastPct !== 100 ? 1 : 0) +
+                  (effectCfg.saturatePct !== 100 ? 1 : 0) +
+                  (effectCfg.grayscalePct > 0 ? 1 : 0) +
+                  (effectCfg.sepiaPct > 0 ? 1 : 0);
+
+                const hasAnyEffect =
+                  effectCfg.preset !== 'none' || effectCfg.hover !== 'none' || activeFilterCount > 0;
+
+                const isButtonLike =
+                  visualSelection.tagName === 'button' ||
                   visualSelection.tagName === 'a' ||
                   visualSelection.attributes?.role === 'button' ||
-                  Boolean(visualSelection.attributes?.['data-studio-action'])) && (
-                  <div className="p-2.5 rounded border border-[#B8D8E6] bg-[#E6F2F7]/60 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1 font-semibold text-[#006C99]">
-                        <MousePointerClick className="w-4 h-4 shrink-0" />
-                        <span>Hành động khi nhấp nút</span>
-                      </span>
-                      <button
-                        type="button"
-                        disabled={visualDraft.buttonAction.type === 'none'}
-                        onClick={() =>
-                          postToVisualSandbox({
-                            type: 'SCORM_VISUAL_TEST_BUTTON',
-                            buttonAction: visualDraft.buttonAction,
-                          })
-                        }
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EECD2B] text-[#173549] font-semibold text-[13px] hover:bg-[#DFBE1D] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        <Play className="w-3 h-3" />
-                        <span>Thử nút ngay</span>
-                      </button>
+                  Boolean(visualSelection.attributes?.['data-studio-action']);
+
+                return (
+                  <div className="space-y-2.5">
+                    {/* Selected Element Identity + Quick Image Crop */}
+                    <div className="p-2.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] space-y-1.5">
+                      <div className="font-mono text-[12px] text-[#006C99] font-semibold break-all">
+                        &lt;{visualSelection.tagName}&gt; · {visualSelection.selector}
+                      </div>
+                      <div className="text-[12px] text-[var(--skypec-ink-muted)]">
+                        Mức hỗ trợ: <strong>{visualSelection.capability}</strong>
+                      </div>
+                      {visualSelection.tagName === 'img' && (() => {
+                        const imgRelPath = resolveWorkspaceImagePath(
+                          visualSelection.attributes?.src,
+                          visualFilePath || currentSlideContext?.filePath,
+                          proj.id
+                        );
+                        if (!imgRelPath || !isCroppableRasterImagePath(imgRelPath)) return null;
+                        return (
+                          <div className="p-2 rounded border border-[#B8D8E6] bg-[#E6F2F7]/50 flex items-center justify-between gap-2">
+                            <span className="font-mono text-[12px] text-[var(--skypec-ink)] truncate" title={imgRelPath}>
+                              {imgRelPath.split('/').pop()}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="inspector-crop-btn"
+                              onClick={() => setCropTargetPath(imgRelPath)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Crop className="w-3.5 h-3.5" />
+                              <span>Cắt ảnh</span>
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </div>
 
-                    <div>
-                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Loại hành động</label>
-                      <select
-                        aria-label="Loại hành động nút"
-                        value={visualDraft.buttonAction.type}
-                        onChange={(e) => {
-                          const nextType = e.target.value as ButtonActionType;
-                          updateVisualDraft({
-                            actionModified: true,
-                            buttonAction: {
-                              ...visualDraft.buttonAction,
-                              type: nextType,
-                              ...(nextType === 'popup' && !visualDraft.buttonAction.popupTitle
-                                ? { popupTitle: 'Thông tin bổ sung' }
-                                : {}),
-                              ...(nextType === 'popup' && !visualDraft.buttonAction.popupMessage
-                                ? { popupMessage: 'Nội dung phản hồi khi học viên nhấp nút này.' }
-                                : {}),
-                            },
-                          });
-                        }}
-                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
-                      >
-                        <option value="none">Không gán hành động (chỉ hiển thị)</option>
-                        <option value="popup">Hiện hộp thoại thông báo / Ghi chú</option>
-                        <option value="next_slide">Chuyển tới slide tiếp theo</option>
-                        <option value="prev_slide">Quay lại slide trước</option>
-                        <option value="open_url">Mở liên kết / Tài liệu (URL hoặc tệp)</option>
-                        <option value="scorm_complete">Đánh dấu hoàn thành (SCORM LMS)</option>
-                      </select>
-                    </div>
+                    {/* 1. Văn bản & Hành động nút */}
+                    <InspectorSection
+                      testId="section-content-action"
+                      title="Nội dung &amp; Hành động"
+                      icon={<Type className="w-3.5 h-3.5 shrink-0" />}
+                      summary={visualDraft.fontSize}
+                      open={openSections.content}
+                      onToggle={() => toggleSection('content')}
+                    >
+                      <div>
+                        <label className="block font-medium mb-1">
+                          Nội dung chữ
+                          {visualSelection.textEditable === false && (
+                            <span className="ml-1.5 text-[11px] font-normal text-[#B45309]">
+                              (Khối chứa nhiều phần tử con — nhấp trực tiếp vào dòng chữ/tiêu đề để sửa)
+                            </span>
+                          )}
+                        </label>
+                        <textarea
+                          rows={2}
+                          disabled={visualSelection.textEditable === false}
+                          value={visualSelection.textEditable === false ? '' : visualDraft.textContent}
+                          placeholder={
+                            visualSelection.textEditable === false
+                              ? 'Phần tử này đang bọc nhiều khối nội dung con. Hãy nhấp trực tiếp vào đoạn văn bản hoặc tiêu đề bên trong.'
+                              : undefined
+                          }
+                          onChange={(e) => updateVisualDraft({ textContent: e.target.value })}
+                          style={{
+                            fontWeight: visualDraft.fontWeight,
+                            fontStyle: visualDraft.fontStyle,
+                            textDecoration: visualDraft.textDecoration,
+                          }}
+                          className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] disabled:opacity-60 disabled:cursor-not-allowed"
+                        />
+                      </div>
 
-                    {visualDraft.buttonAction.type === 'popup' && (
-                      <div className="space-y-1.5">
-                        <div>
-                          <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
-                            Tiêu đề hộp thoại
-                          </label>
-                          <input
-                            aria-label="Tiêu đề hộp thoại"
-                            value={visualDraft.buttonAction.popupTitle ?? ''}
-                            onChange={(e) =>
+                      <div>
+                        <label className="block font-medium mb-1">Định dạng chữ</label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="In đậm"
+                            aria-pressed={visualDraft.fontWeight === '700'}
+                            onClick={() =>
                               updateVisualDraft({
-                                actionModified: true,
-                                buttonAction: { ...visualDraft.buttonAction, popupTitle: e.target.value },
+                                fontWeight: visualDraft.fontWeight === '700' ? 'normal' : '700',
                               })
                             }
-                            placeholder="Thông tin bổ sung"
-                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
-                            Nội dung hiển thị khi bấm
-                          </label>
-                          <textarea
-                            rows={2}
-                            aria-label="Nội dung hộp thoại"
-                            value={visualDraft.buttonAction.popupMessage ?? ''}
-                            onChange={(e) =>
+                            className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[12px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                              visualDraft.fontWeight === '700'
+                                ? 'bg-[#006C99] text-white border-[#006C99]'
+                                : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
+                            }`}
+                          >
+                            <Bold className="w-3 h-3 shrink-0" />
+                            <span>Đậm</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="In nghiêng"
+                            aria-pressed={visualDraft.fontStyle === 'italic'}
+                            onClick={() =>
                               updateVisualDraft({
-                                actionModified: true,
-                                buttonAction: { ...visualDraft.buttonAction, popupMessage: e.target.value },
+                                fontStyle: visualDraft.fontStyle === 'italic' ? 'normal' : 'italic',
                               })
                             }
-                            placeholder="Nhập nội dung giải thích hoặc lưu ý..."
-                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
-                          />
+                            className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[12px] italic whitespace-nowrap cursor-pointer transition-colors ${
+                              visualDraft.fontStyle === 'italic'
+                                ? 'bg-[#006C99] text-white border-[#006C99]'
+                                : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
+                            }`}
+                          >
+                            <Italic className="w-3 h-3 shrink-0" />
+                            <span>Nghiêng</span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Gạch chân"
+                            aria-pressed={visualDraft.textDecoration === 'underline'}
+                            onClick={() =>
+                              updateVisualDraft({
+                                textDecoration: visualDraft.textDecoration === 'underline' ? 'none' : 'underline',
+                              })
+                            }
+                            className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[12px] underline whitespace-nowrap cursor-pointer transition-colors ${
+                              visualDraft.textDecoration === 'underline'
+                                ? 'bg-[#006C99] text-white border-[#006C99]'
+                                : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
+                            }`}
+                          >
+                            <Underline className="w-3 h-3 shrink-0" />
+                            <span>Gạch chân</span>
+                          </button>
                         </div>
                       </div>
-                    )}
 
-                    {visualDraft.buttonAction.type === 'open_url' && (
-                      <div className="space-y-1.5">
-                        <div>
-                          <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
-                            Đường dẫn URL hoặc tệp trong gói
-                          </label>
+                      <div className="grid grid-cols-3 gap-1.5 text-xs">
+                        <label className="col-span-1">
+                          <span className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Phông chữ</span>
+                          <select
+                            value={visualDraft.fontFamily}
+                            onChange={(e) => updateVisualDraft({ fontFamily: e.target.value })}
+                            className="w-full border border-[var(--skypec-border)] rounded px-1.5 py-1 bg-[var(--skypec-canvas)]"
+                          >
+                            <option value={visualDraft.fontFamily}>{visualDraft.fontFamily}</option>
+                            {['Arial', 'Tahoma', 'Verdana', 'Times New Roman', 'Georgia', 'Calibri']
+                              .filter((f) => f !== visualDraft.fontFamily)
+                              .map((f) => (
+                                <option key={f} value={f}>
+                                  {f}
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        <label>
+                          <span className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Cỡ chữ</span>
                           <input
-                            aria-label="Đường dẫn liên kết"
-                            value={visualDraft.buttonAction.url ?? ''}
-                            onChange={(e) =>
-                              updateVisualDraft({
-                                actionModified: true,
-                                buttonAction: { ...visualDraft.buttonAction, url: e.target.value },
-                              })
-                            }
-                            placeholder="https://... hoặc assets/tai-lieu.pdf"
-                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                            value={visualDraft.fontSize}
+                            onChange={(e) => updateVisualDraft({ fontSize: e.target.value })}
+                            className="w-full px-1.5 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums"
                           />
-                        </div>
-                        <label className="flex items-center gap-1.5 cursor-pointer text-[13px]">
-                          <input
-                            type="checkbox"
-                            checked={visualDraft.buttonAction.openInNewTab !== false}
-                            onChange={(e) =>
-                              updateVisualDraft({
-                                actionModified: true,
-                                buttonAction: { ...visualDraft.buttonAction, openInNewTab: e.target.checked },
-                              })
-                            }
-                          />
-                          <span>Mở trong tab mới</span>
+                        </label>
+                        <label>
+                          <span className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Căn lề</span>
+                          <select
+                            value={visualDraft.textAlign}
+                            onChange={(e) => updateVisualDraft({ textAlign: e.target.value })}
+                            className="w-full px-1.5 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)]"
+                          >
+                            <option value="left">Trái</option>
+                            <option value="center">Giữa</option>
+                            <option value="right">Phải</option>
+                          </select>
                         </label>
                       </div>
-                    )}
 
-                    {visualDraft.buttonAction.type === 'scorm_complete' && (
-                      <div className="space-y-1.5">
-                        <div className="grid grid-cols-2 gap-1.5">
+                      {isButtonLike && (
+                        <div className="p-2.5 rounded border border-[#B8D8E6] bg-[#E6F2F7]/60 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#006C99]">
+                              <MousePointerClick className="w-4 h-4 shrink-0" />
+                              <span>Hành động khi nhấp nút</span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={visualDraft.buttonAction.type === 'none'}
+                              onClick={() =>
+                                postToVisualSandbox({
+                                  type: 'SCORM_VISUAL_TEST_BUTTON',
+                                  buttonAction: visualDraft.buttonAction,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EECD2B] text-[#173549] font-semibold text-[12px] hover:bg-[#DFBE1D] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              <Play className="w-3 h-3" />
+                              <span>Thử nút</span>
+                            </button>
+                          </div>
+
                           <div>
-                            <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
-                              Trạng thái LMS
-                            </label>
+                            <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">Loại hành động</label>
                             <select
-                              aria-label="Trạng thái LMS"
-                              value={visualDraft.buttonAction.completionStatus || 'completed'}
-                              onChange={(e) =>
+                              aria-label="Loại hành động nút"
+                              value={visualDraft.buttonAction.type}
+                              onChange={(e) => {
+                                const nextType = e.target.value as ButtonActionType;
                                 updateVisualDraft({
                                   actionModified: true,
                                   buttonAction: {
                                     ...visualDraft.buttonAction,
-                                    completionStatus: e.target.value as 'completed' | 'passed',
+                                    type: nextType,
+                                    ...(nextType === 'popup' && !visualDraft.buttonAction.popupTitle
+                                      ? { popupTitle: 'Thông tin bổ sung' }
+                                      : {}),
+                                    ...(nextType === 'popup' && !visualDraft.buttonAction.popupMessage
+                                      ? { popupMessage: 'Nội dung phản hồi khi học viên nhấp nút này.' }
+                                      : {}),
                                   },
-                                })
-                              }
+                                });
+                              }}
                               className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
                             >
-                              <option value="completed">completed (Hoàn thành)</option>
-                              <option value="passed">passed (Đạt)</option>
+                              <option value="none">Không gán hành động (chỉ hiển thị)</option>
+                              <option value="popup">Hiện hộp thoại thông báo / Ghi chú</option>
+                              <option value="next_slide">Chuyển tới slide tiếp theo</option>
+                              <option value="prev_slide">Quay lại slide trước</option>
+                              <option value="open_url">Mở liên kết / Tài liệu (URL hoặc tệp)</option>
+                              <option value="scorm_complete">Đánh dấu hoàn thành (SCORM LMS)</option>
                             </select>
                           </div>
-                          <div>
-                            <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
-                              Điểm (0–100, tùy chọn)
-                            </label>
-                            <input
-                              aria-label="Điểm số SCORM"
-                              value={visualDraft.buttonAction.scoreRaw ?? ''}
-                              onChange={(e) =>
-                                updateVisualDraft({
-                                  actionModified: true,
-                                  buttonAction: { ...visualDraft.buttonAction, scoreRaw: e.target.value },
-                                })
-                              }
-                              placeholder="100"
-                              className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
-                            />
-                          </div>
+
+                          {visualDraft.buttonAction.type === 'popup' && (
+                            <div className="space-y-1.5">
+                              <div>
+                                <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">
+                                  Tiêu đề hộp thoại
+                                </label>
+                                <input
+                                  aria-label="Tiêu đề hộp thoại"
+                                  value={visualDraft.buttonAction.popupTitle ?? ''}
+                                  onChange={(e) =>
+                                    updateVisualDraft({
+                                      actionModified: true,
+                                      buttonAction: { ...visualDraft.buttonAction, popupTitle: e.target.value },
+                                    })
+                                  }
+                                  placeholder="Thông tin bổ sung"
+                                  className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">
+                                  Nội dung hiển thị khi bấm
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  aria-label="Nội dung hộp thoại"
+                                  value={visualDraft.buttonAction.popupMessage ?? ''}
+                                  onChange={(e) =>
+                                    updateVisualDraft({
+                                      actionModified: true,
+                                      buttonAction: { ...visualDraft.buttonAction, popupMessage: e.target.value },
+                                    })
+                                  }
+                                  placeholder="Nhập nội dung giải thích hoặc lưu ý..."
+                                  className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {visualDraft.buttonAction.type === 'open_url' && (
+                            <div className="space-y-1.5">
+                              <div>
+                                <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">
+                                  Đường dẫn URL hoặc tệp trong gói
+                                </label>
+                                <input
+                                  aria-label="Đường dẫn liên kết"
+                                  value={visualDraft.buttonAction.url ?? ''}
+                                  onChange={(e) =>
+                                    updateVisualDraft({
+                                      actionModified: true,
+                                      buttonAction: { ...visualDraft.buttonAction, url: e.target.value },
+                                    })
+                                  }
+                                  placeholder="https://... hoặc assets/tai-lieu.pdf"
+                                  className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                                />
+                              </div>
+                              <label className="flex items-center gap-1.5 cursor-pointer text-[12px]">
+                                <input
+                                  type="checkbox"
+                                  checked={visualDraft.buttonAction.openInNewTab !== false}
+                                  onChange={(e) =>
+                                    updateVisualDraft({
+                                      actionModified: true,
+                                      buttonAction: { ...visualDraft.buttonAction, openInNewTab: e.target.checked },
+                                    })
+                                  }
+                                />
+                                <span>Mở trong tab mới</span>
+                              </label>
+                            </div>
+                          )}
+
+                          {visualDraft.buttonAction.type === 'scorm_complete' && (
+                            <div className="space-y-1.5">
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div>
+                                  <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">
+                                    Trạng thái LMS
+                                  </label>
+                                  <select
+                                    aria-label="Trạng thái LMS"
+                                    value={visualDraft.buttonAction.completionStatus || 'completed'}
+                                    onChange={(e) =>
+                                      updateVisualDraft({
+                                        actionModified: true,
+                                        buttonAction: {
+                                          ...visualDraft.buttonAction,
+                                          completionStatus: e.target.value as 'completed' | 'passed',
+                                        },
+                                      })
+                                    }
+                                    className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                                  >
+                                    <option value="completed">completed (Hoàn thành)</option>
+                                    <option value="passed">passed (Đạt)</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">
+                                    Điểm (0–100)
+                                  </label>
+                                  <input
+                                    aria-label="Điểm số SCORM"
+                                    value={visualDraft.buttonAction.scoreRaw ?? ''}
+                                    onChange={(e) =>
+                                      updateVisualDraft({
+                                        actionModified: true,
+                                        buttonAction: { ...visualDraft.buttonAction, scoreRaw: e.target.value },
+                                      })
+                                    }
+                                    placeholder="100"
+                                    className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
+                                  />
+                                </div>
+                              </div>
+                              <div>
+                                <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">
+                                  Thông báo khi ghi nhận
+                                </label>
+                                <input
+                                  aria-label="Thông báo hoàn thành"
+                                  value={visualDraft.buttonAction.popupMessage ?? ''}
+                                  onChange={(e) =>
+                                    updateVisualDraft({
+                                      actionModified: true,
+                                      buttonAction: { ...visualDraft.buttonAction, popupMessage: e.target.value },
+                                    })
+                                  }
+                                  placeholder="Đã ghi nhận hoàn thành bài học!"
+                                  className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                                />
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        <div>
-                          <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">
-                            Thông báo khi ghi nhận
-                          </label>
-                          <input
-                            aria-label="Thông báo hoàn thành"
-                            value={visualDraft.buttonAction.popupMessage ?? ''}
-                            onChange={(e) =>
-                              updateVisualDraft({
-                                actionModified: true,
-                                buttonAction: { ...visualDraft.buttonAction, popupMessage: e.target.value },
-                              })
-                            }
-                            placeholder="Đã ghi nhận hoàn thành bài học!"
-                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
-                          />
-                        </div>
-                      </div>
-                    )}
+                      )}
+                    </InspectorSection>
 
-                    <p className="text-[12px] text-[var(--skypec-ink-muted)] leading-snug">
-                      Bấm <strong>Lưu thay đổi</strong> bên dưới để lưu. Nút sẽ tự chạy ở chế độ <strong>Chuyển slide</strong>, tab <strong>Chạy thử</strong> và khi xuất gói SCORM.
-                    </p>
-                  </div>
-                )}
-
-                <div>
-                  <label className="block font-medium mb-1">Định dạng chữ</label>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      aria-label="In đậm"
-                      aria-pressed={visualDraft.fontWeight === '700'}
-                      onClick={() =>
-                        updateVisualDraft({
-                          fontWeight: visualDraft.fontWeight === '700' ? 'normal' : '700',
-                        })
+                    {/* 2. Hiệu ứng Chuyển động (Xuất hiện / Nhấn mạnh / Thoát) */}
+                    <InspectorSection
+                      testId="section-motion-effects"
+                      title="Hiệu ứng Chuyển động"
+                      icon={<Sparkles className="w-3.5 h-3.5 shrink-0" />}
+                      summary={
+                        effectCfg.preset === 'none'
+                          ? 'Chưa bật'
+                          : `${activeMotionMeta?.label.split('(')[0].trim() || effectCfg.preset} · ${effectCfg.durationSec.toFixed(1)}s`
                       }
-                      className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[13px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                        visualDraft.fontWeight === '700'
-                          ? 'bg-[#006C99] text-white border-[#006C99]'
-                          : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
-                      }`}
+                      open={openSections.motion}
+                      onToggle={() => toggleSection('motion')}
                     >
-                      <Bold className="w-3 h-3 shrink-0" />
-                      <span>Đậm</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="In nghiêng"
-                      aria-pressed={visualDraft.fontStyle === 'italic'}
-                      onClick={() =>
-                        updateVisualDraft({
-                          fontStyle: visualDraft.fontStyle === 'italic' ? 'normal' : 'italic',
-                        })
-                      }
-                      className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[13px] italic whitespace-nowrap cursor-pointer transition-colors ${
-                        visualDraft.fontStyle === 'italic'
-                          ? 'bg-[#006C99] text-white border-[#006C99]'
-                          : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
-                      }`}
-                    >
-                      <Italic className="w-3 h-3 shrink-0" />
-                      <span>Nghiêng</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Gạch chân"
-                      aria-pressed={visualDraft.textDecoration === 'underline'}
-                      onClick={() =>
-                        updateVisualDraft({
-                          textDecoration: visualDraft.textDecoration === 'underline' ? 'none' : 'underline',
-                        })
-                      }
-                      className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded border text-[13px] underline whitespace-nowrap cursor-pointer transition-colors ${
-                        visualDraft.textDecoration === 'underline'
-                          ? 'bg-[#006C99] text-white border-[#006C99]'
-                          : 'border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5'
-                      }`}
-                    >
-                      <Underline className="w-3 h-3 shrink-0" />
-                      <span>Gạch chân</span>
-                    </button>
-                  </div>
-                </div>
-
-                <label className="block text-xs">Phông chữ
-                  <select value={visualDraft.fontFamily} onChange={e => updateVisualDraft({fontFamily:e.target.value})} className="w-full border rounded p-1">
-                    <option value={visualDraft.fontFamily}>{visualDraft.fontFamily}</option>
-                    {['Arial','Tahoma','Verdana','Times New Roman','Georgia','Calibri'].filter(f => f !== visualDraft.fontFamily).map(f => <option key={f} value={f}>{f}</option>)}
-                  </select>
-                </label>
-                {/* Position & Size Controls */}
-                <div className="pt-1 border-t border-[var(--skypec-border)] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#006C99]">Vị trí &amp; Kích thước</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateVisualDraft({
-                          position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
-                          left: '0px',
-                          top: '0px',
-                          right: 'auto',
-                          bottom: 'auto',
-                          transformModified: true,
-                        })
-                      }
-                      className="text-[13px] text-[#006C99] hover:underline cursor-pointer"
-                    >
-                      Đặt lại vị trí
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">X (Trái)</label>
-                      <input
-                        aria-label="Vị trí X"
-                        value={visualDraft.left}
-                        onChange={(e) =>
-                          updateVisualDraft({
-                            position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
-                            left: e.target.value,
-                            transformModified: true,
-                          })
-                        }
-                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Y (Trên)</label>
-                      <input
-                        aria-label="Vị trí Y"
-                        value={visualDraft.top}
-                        onChange={(e) =>
-                          updateVisualDraft({
-                            position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
-                            top: e.target.value,
-                            transformModified: true,
-                          })
-                        }
-                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Rộng (Width)</label>
-                      <input
-                        aria-label="Chiều rộng"
-                        value={visualDraft.width}
-                        onChange={(e) => updateVisualDraft({ width: e.target.value, transformModified: true })}
-                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Cao (Height)</label>
-                      <input
-                        aria-label="Chiều cao"
-                        value={visualDraft.height}
-                        onChange={(e) => updateVisualDraft({ height: e.target.value, transformModified: true })}
-                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Bo góc</label>
-                      <input
-                        aria-label="Bo góc"
-                        value={visualDraft.borderRadius}
-                        onChange={(e) => updateVisualDraft({ borderRadius: e.target.value, transformModified: true })}
-                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[13px] text-[var(--skypec-ink-muted)] mb-0.5">Đệm (Padding)</label>
-                      <input
-                        aria-label="Khoảng đệm"
-                        value={visualDraft.padding}
-                        onChange={(e) => updateVisualDraft({ padding: e.target.value, transformModified: true })}
-                        className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums"
-                      />
-                    </div>
-                  </div>
-
-                  <details className="border rounded p-2 space-y-2" open>
-                    <summary className="font-semibold cursor-pointer">Định dạng nâng cao</summary>
-                    <label className="block text-xs">Độ mờ: {Math.round(Number(visualDraft.opacity)*100)}%
-                      <input className="w-full" type="range" min="0" max="1" step="0.05" value={visualDraft.opacity} onChange={e=>updateVisualDraft({opacity:e.target.value})}/>
-                    </label>
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <label>Giãn chữ<select className="w-full border rounded p-1" value={visualDraft.letterSpacing} onChange={e=>updateVisualDraft({letterSpacing:e.target.value})}>{Array.from(new Set([visualDraft.letterSpacing,'normal','-1px','0px','1px','2px','4px'])).map(v=><option key={v}>{v}</option>)}</select></label>
-                      <label>Giãn dòng<select className="w-full border rounded p-1" value={visualDraft.lineHeight} onChange={e=>updateVisualDraft({lineHeight:e.target.value})}>{Array.from(new Set([visualDraft.lineHeight,'normal','1','1.2','1.5','2'])).map(v=><option key={v}>{v}</option>)}</select></label>
-                      <label>Kiểu viền<select className="w-full border rounded p-1" value={visualDraft.borderStyle} onChange={e=>updateVisualDraft({borderStyle:e.target.value})}>{Array.from(new Set([visualDraft.borderStyle,'none','solid','dashed','dotted'])).map(v=><option key={v}>{v}</option>)}</select></label>
-                      <label>Độ dày viền<select className="w-full border rounded p-1" value={visualDraft.borderWidth} onChange={e=>updateVisualDraft({borderWidth:e.target.value})}>{Array.from(new Set([visualDraft.borderWidth,'0px','1px','2px','3px','5px'])).map(v=><option key={v}>{v}</option>)}</select></label>
-                      <label>Màu viền<input className="w-full border rounded" type="color" value={/^#[0-9a-f]{6}$/i.test(visualDraft.borderColor)?visualDraft.borderColor:'#000000'} onChange={e=>updateVisualDraft({borderColor:e.target.value})}/></label>
-                      <label>Đổ bóng<select className="w-full border rounded p-1" value={visualDraft.boxShadow} onChange={e=>updateVisualDraft({boxShadow:e.target.value})}>{Array.from(new Set([visualDraft.boxShadow,'none','0 2px 6px rgba(0,0,0,.2)','0 6px 16px rgba(0,0,0,.3)'])).map(v=><option key={v}>{v}</option>)}</select></label>
-                    </div>
-                  </details>
-
-                  {(() => {
-                    const effectCfg = parseEffectConfigFromElement(
-                      {
-                        animation: visualDraft.animation,
-                        transform: visualDraft.transform,
-                        filter: visualDraft.filter,
-                      },
-                      {
-                        ...(visualSelection.attributes || {}),
-                        ...(visualDraft.changedAttributes || {}),
-                      }
-                    );
-                    const applyElementEffect = (
-                      partial: Partial<ElementEffectConfig>,
-                      kind: 'motion' | 'hover' | 'transform' | 'filter' | 'reset'
-                    ) => {
-                      const nextCfg: ElementEffectConfig = { ...effectCfg, ...partial };
-                      if (partial.preset && partial.preset !== effectCfg.preset) {
-                        const meta = STUDIO_MOTION_EFFECTS.find((m) => m.id === partial.preset);
-                        if (meta) {
-                          nextCfg.loop = meta.defaultLoop;
-                          nextCfg.durationSec = meta.defaultDurationSec;
-                        }
-                      }
-                      const effectPatch = buildEffectPatchFromConfig(nextCfg);
-                      const draftPatch: Partial<VisualDraft> = {};
-                      if (kind === 'motion' || kind === 'reset') {
-                        draftPatch.animation = effectPatch.styles.animation;
-                      }
-                      if (kind === 'transform' || kind === 'reset') {
-                        draftPatch.transform = effectPatch.styles.transform;
-                      }
-                      if (kind === 'filter' || kind === 'reset') {
-                        draftPatch.filter = effectPatch.styles.filter;
-                      }
-                      if (kind === 'hover' || kind === 'reset') {
-                        draftPatch.changedAttributes = effectPatch.attributes;
-                      }
-                      updateVisualDraft(draftPatch);
-                    };
-
-                    const entranceEffects = STUDIO_MOTION_EFFECTS.filter((m) => m.category === 'entrance');
-                    const emphasisEffects = STUDIO_MOTION_EFFECTS.filter((m) => m.category === 'emphasis');
-
-                    return (
-                      <details
-                        className="border border-[var(--skypec-border)] rounded p-2.5 space-y-2.5 bg-[var(--skypec-canvas)]/50"
-                        open
-                      >
-                        <summary className="font-semibold text-[#006C99] cursor-pointer flex items-center gap-1.5 select-none">
-                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                          <span>Hiệu ứng đối tượng</span>
-                        </summary>
-
-                        <div className="space-y-1">
-                          <label className="block text-xs font-medium text-[var(--skypec-ink)]">
-                            Hiệu ứng chuyển động
-                          </label>
-                          <select
-                            aria-label="Hiệu ứng chuyển động"
-                            value={effectCfg.preset}
-                            onChange={(e) =>
-                              applyElementEffect(
-                                { preset: e.target.value as StudioMotionEffectId },
-                                'motion'
-                              )
-                            }
-                            className="w-full px-2 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] text-xs"
+                      {/* Segmented category filter */}
+                      <div className="grid grid-cols-4 gap-1 p-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] text-[11px]">
+                        {(
+                          [
+                            { id: 'all', label: 'Tất cả' },
+                            { id: 'entrance', label: 'Xuất hiện' },
+                            { id: 'emphasis', label: 'Nhấn mạnh' },
+                            { id: 'exit', label: 'Thoát' },
+                          ] as const
+                        ).map((cat) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            data-testid={`effect-cat-${cat.id}`}
+                            onClick={() => setMotionCategory(cat.id)}
+                            className={`py-1 rounded font-medium text-center cursor-pointer transition-colors whitespace-nowrap ${
+                              motionCategory === cat.id
+                                ? 'bg-[#006C99] text-white'
+                                : 'text-[var(--skypec-ink-muted)] hover:bg-black/5'
+                            }`}
                           >
-                            <option value="none">Không hiệu ứng</option>
+                            {cat.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-xs font-medium text-[var(--skypec-ink)]">
+                          Chọn kiểu chuyển động
+                        </label>
+                        <select
+                          aria-label="Hiệu ứng chuyển động"
+                          data-testid="effect-motion-select"
+                          value={effectCfg.preset}
+                          onChange={(e) =>
+                            applyElementEffect(
+                              { preset: e.target.value as StudioMotionEffectId },
+                              'motion'
+                            )
+                          }
+                          className="w-full px-2 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] text-xs"
+                        >
+                          <option value="none">Không hiệu ứng</option>
+                          {(motionCategory === 'all' || motionCategory === 'entrance') && (
                             <optgroup label="Xuất hiện khi mở slide">
                               {entranceEffects.map((m) => (
                                 <option key={m.id} value={m.id}>
@@ -955,105 +1019,142 @@ export const RightInspector: React.FC = () => {
                                 </option>
                               ))}
                             </optgroup>
-                            <optgroup label="Nhấn mạnh &amp; chuyển động">
+                          )}
+                          {(motionCategory === 'all' || motionCategory === 'emphasis') && (
+                            <optgroup label="Nhấn mạnh &amp; thu hút">
                               {emphasisEffects.map((m) => (
                                 <option key={m.id} value={m.id}>
                                   {m.label}
                                 </option>
                               ))}
                             </optgroup>
-                          </select>
-                        </div>
+                          )}
+                          {(motionCategory === 'all' || motionCategory === 'exit') && (
+                            <optgroup label="Thoát / Biến mất">
+                              {exitEffects.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </div>
 
-                        {effectCfg.preset !== 'none' && (
-                          <div className="space-y-2 pt-0.5">
-                            <div className="grid grid-cols-2 gap-2 text-xs">
-                              <label className="block">
-                                <span className="flex justify-between text-[var(--skypec-ink-muted)]">
-                                  <span>Thời lượng</span>
-                                  <span className="tabular-nums font-medium">{effectCfg.durationSec.toFixed(1)}s</span>
-                                </span>
-                                <input
-                                  aria-label="Thời lượng hiệu ứng"
-                                  type="range"
-                                  min="0.2"
-                                  max="4.0"
-                                  step="0.1"
-                                  value={effectCfg.durationSec}
-                                  onChange={(e) =>
-                                    applyElementEffect({ durationSec: Number(e.target.value) }, 'motion')
-                                  }
-                                  className="w-full"
-                                />
-                              </label>
-                              <label className="block">
-                                <span className="flex justify-between text-[var(--skypec-ink-muted)]">
-                                  <span>Độ trễ</span>
-                                  <span className="tabular-nums font-medium">{effectCfg.delaySec.toFixed(1)}s</span>
-                                </span>
-                                <input
-                                  aria-label="Độ trễ hiệu ứng"
-                                  type="range"
-                                  min="0"
-                                  max="3.0"
-                                  step="0.1"
-                                  value={effectCfg.delaySec}
-                                  onChange={(e) =>
-                                    applyElementEffect({ delaySec: Number(e.target.value) }, 'motion')
-                                  }
-                                  className="w-full"
-                                />
-                              </label>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={effectCfg.loop}
-                                  onChange={(e) => applyElementEffect({ loop: e.target.checked }, 'motion')}
-                                />
-                                <span>Lặp lại liên tục</span>
-                              </label>
-                              <button
-                                type="button"
-                                onClick={() => triggerReplayEffect()}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
-                              >
-                                <Play className="w-3 h-3 shrink-0" />
-                                <span>Chạy thử</span>
-                              </button>
-                            </div>
+                      {effectCfg.preset !== 'none' && (
+                        <div className="space-y-2 pt-0.5">
+                          <div className="grid grid-cols-2 gap-2 text-xs">
+                            <label className="block">
+                              <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                                <span>Thời lượng</span>
+                                <span className="tabular-nums font-medium">{effectCfg.durationSec.toFixed(1)}s</span>
+                              </span>
+                              <input
+                                aria-label="Thời lượng hiệu ứng"
+                                type="range"
+                                min="0.2"
+                                max="4.0"
+                                step="0.1"
+                                value={effectCfg.durationSec}
+                                onChange={(e) =>
+                                  applyElementEffect({ durationSec: Number(e.target.value) }, 'motion')
+                                }
+                                className="w-full"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                                <span>Độ trễ</span>
+                                <span className="tabular-nums font-medium">{effectCfg.delaySec.toFixed(1)}s</span>
+                              </span>
+                              <input
+                                aria-label="Độ trễ hiệu ứng"
+                                type="range"
+                                min="0"
+                                max="3.0"
+                                step="0.1"
+                                value={effectCfg.delaySec}
+                                onChange={(e) =>
+                                  applyElementEffect({ delaySec: Number(e.target.value) }, 'motion')
+                                }
+                                className="w-full"
+                              />
+                            </label>
                           </div>
-                        )}
 
-                        <div className="space-y-1 pt-1 border-t border-[var(--skypec-border)]">
-                          <label className="block text-xs font-medium text-[var(--skypec-ink)]">
-                            Hiệu ứng khi di chuột (Hover)
-                          </label>
-                          <select
-                            aria-label="Hiệu ứng di chuột"
-                            value={effectCfg.hover}
-                            onChange={(e) =>
-                              applyElementEffect(
-                                { hover: e.target.value as StudioHoverEffectId },
-                                'hover'
-                              )
-                            }
-                            className="w-full px-2 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] text-xs"
-                          >
-                            {STUDIO_HOVER_EFFECTS.map((h) => (
-                              <option key={h.id} value={h.id}>
-                                {h.label}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={effectCfg.loop}
+                                onChange={(e) => applyElementEffect({ loop: e.target.checked }, 'motion')}
+                              />
+                              <span>Lặp lại liên tục</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => triggerReplayEffect()}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] hover:bg-[#00587D] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                            >
+                              <Play className="w-3 h-3 shrink-0" />
+                              <span>Chạy thử</span>
+                            </button>
+                          </div>
                         </div>
+                      )}
+                    </InspectorSection>
 
-                        <div className="space-y-1.5 pt-1 border-t border-[var(--skypec-border)] text-xs">
+                    {/* 3. Hiệu ứng Di chuột (Hover) */}
+                    <InspectorSection
+                      testId="section-hover-effects"
+                      title="Hiệu ứng Di chuột (Hover)"
+                      icon={<MousePointerClick className="w-3.5 h-3.5 shrink-0" />}
+                      summary={effectCfg.hover === 'none' ? 'Không' : activeHoverMeta?.label.split('(')[0].trim()}
+                      open={openSections.hover}
+                      onToggle={() => toggleSection('hover')}
+                    >
+                      <div className="space-y-1.5">
+                        <select
+                          aria-label="Hiệu ứng di chuột"
+                          data-testid="effect-hover-select"
+                          value={effectCfg.hover}
+                          onChange={(e) =>
+                            applyElementEffect(
+                              { hover: e.target.value as StudioHoverEffectId },
+                              'hover'
+                            )
+                          }
+                          className="w-full px-2 py-1.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] text-xs"
+                        >
+                          {STUDIO_HOVER_EFFECTS.map((h) => (
+                            <option key={h.id} value={h.id}>
+                              {h.label}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="text-[11px] text-[var(--skypec-ink-muted)] leading-snug">
+                          Tự kích hoạt khi người học đưa con trỏ chuột qua đối tượng trong bài giảng.
+                        </p>
+                      </div>
+                    </InspectorSection>
+
+                    {/* 4. Bộ lọc Màu & Biến đổi */}
+                    <InspectorSection
+                      testId="section-filters-transform"
+                      title="Bộ lọc &amp; Biến đổi"
+                      icon={<SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />}
+                      summary={activeFilterCount > 0 ? `${activeFilterCount} tinh chỉnh` : 'Mặc định'}
+                      open={openSections.filters}
+                      onToggle={() => toggleSection('filters')}
+                    >
+                      <div className="space-y-2 text-xs">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--skypec-ink-muted)]">
+                          Biến đổi hình học
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
                           <label className="block">
                             <span className="flex justify-between text-[var(--skypec-ink-muted)]">
-                              <span>Xoay góc (Rotate)</span>
+                              <span>Xoay góc</span>
                               <span className="tabular-nums font-medium">{effectCfg.rotateDeg}°</span>
                             </span>
                             <input
@@ -1069,234 +1170,517 @@ export const RightInspector: React.FC = () => {
                               className="w-full"
                             />
                           </label>
-                          <div className="grid grid-cols-2 gap-2">
-                            <label className="block">
-                              <span className="flex justify-between text-[var(--skypec-ink-muted)]">
-                                <span>Làm mờ</span>
-                                <span className="tabular-nums font-medium">{effectCfg.blurPx}px</span>
-                              </span>
-                              <input
-                                aria-label="Làm mờ"
-                                type="range"
-                                min="0"
-                                max="10"
-                                step="0.5"
-                                value={effectCfg.blurPx}
-                                onChange={(e) =>
-                                  applyElementEffect({ blurPx: Number(e.target.value) }, 'filter')
-                                }
-                                className="w-full"
-                              />
-                            </label>
-                            <label className="block">
-                              <span className="flex justify-between text-[var(--skypec-ink-muted)]">
-                                <span>Độ sáng</span>
-                                <span className="tabular-nums font-medium">{effectCfg.brightnessPct}%</span>
-                              </span>
-                              <input
-                                aria-label="Độ sáng"
-                                type="range"
-                                min="50"
-                                max="150"
-                                step="5"
-                                value={effectCfg.brightnessPct}
-                                onChange={(e) =>
-                                  applyElementEffect({ brightnessPct: Number(e.target.value) }, 'filter')
-                                }
-                                className="w-full"
-                              />
-                            </label>
-                          </div>
+                          <label className="block">
+                            <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                              <span>Thu phóng</span>
+                              <span className="tabular-nums font-medium">{effectCfg.scalePct}%</span>
+                            </span>
+                            <input
+                              aria-label="Thu phóng tỉ lệ"
+                              type="range"
+                              min="50"
+                              max="200"
+                              step="5"
+                              value={effectCfg.scalePct}
+                              onChange={(e) =>
+                                applyElementEffect({ scalePct: Number(e.target.value) }, 'transform')
+                              }
+                              className="w-full"
+                            />
+                          </label>
                         </div>
 
-                        {(effectCfg.preset !== 'none' ||
-                          effectCfg.hover !== 'none' ||
-                          effectCfg.rotateDeg !== 0 ||
-                          effectCfg.blurPx > 0 ||
-                          effectCfg.brightnessPct !== 100) && (
-                          <div className="pt-1 flex justify-end">
-                            <button
-                              type="button"
-                              onClick={() => applyElementEffect(DEFAULT_ELEMENT_EFFECT_CONFIG, 'reset')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 text-xs text-[var(--skypec-ink-muted)] whitespace-nowrap cursor-pointer"
-                            >
-                              <RotateCcw className="w-3 h-3 shrink-0" />
-                              <span>Đặt lại hiệu ứng</span>
-                            </button>
-                          </div>
-                        )}
-                      </details>
-                    );
-                  })()}
-                  <div className="flex flex-wrap gap-1 text-xs">
-                    {[-10, -1, 1, 10].map((delta) => (
-                      <React.Fragment key={delta}>
-                        {(['left', 'top'] as const).map((axis) => {
-                          const parsed = parseFloat(visualDraft[axis]);
-                          const base = Number.isFinite(parsed) ? parsed : 0;
-                          return (
-                            <button
-                              key={axis}
-                              type="button"
-                              disabled={visualSelection.capability === 'Preview Only'}
-                              onClick={() =>
-                                updateVisualDraft({
-                                  ...(visualDraft.position === 'static' ? { position: 'relative' } : {}),
-                                  [axis]: `${Math.round(base + delta)}px`,
-                                  ...(axis === 'left' && visualDraft.right && visualDraft.right !== 'auto'
-                                    ? { right: 'auto' }
-                                    : {}),
-                                  ...(axis === 'top' && visualDraft.bottom && visualDraft.bottom !== 'auto'
-                                    ? { bottom: 'auto' }
-                                    : {}),
-                                  transformModified: true,
-                                })
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--skypec-ink-muted)] pt-1 border-t border-[var(--skypec-border)]">
+                          Bộ lọc hình ảnh &amp; màu
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="block">
+                            <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                              <span>Làm mờ</span>
+                              <span className="tabular-nums font-medium">{effectCfg.blurPx}px</span>
+                            </span>
+                            <input
+                              aria-label="Làm mờ"
+                              type="range"
+                              min="0"
+                              max="10"
+                              step="0.5"
+                              value={effectCfg.blurPx}
+                              onChange={(e) =>
+                                applyElementEffect({ blurPx: Number(e.target.value) }, 'filter')
                               }
-                              className="border rounded px-2 py-1 hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                            >
-                              {axis === 'left' ? 'X' : 'Y'} {delta > 0 ? '+' : ''}
-                              {delta}px
-                            </button>
-                          );
-                        })}
-                      </React.Fragment>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const w = parseFloat(visualDraft.width);
-                        if (Number.isFinite(w) && visualDraft.width.endsWith('px'))
-                          updateVisualDraft({ height: visualDraft.width, transformModified: true });
-                      }}
-                      className="border rounded px-2 py-1 hover:bg-black/5 cursor-pointer"
-                    >
-                      Vuông hóa
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1 pt-1">
-                    <button
-                      type="button"
-                      disabled={visualSelection.canMoveUp === false}
-                      title={visualSelection.canMoveUp === false ? 'Đã ở vị trí đầu khối chứa' : 'Đưa lên trước'}
-                      onClick={() => applyVisualPatch('moveUp')}
-                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      <ArrowUp className="w-3 h-3" />
-                      <span>Lên</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={visualSelection.canMoveDown === false}
-                      title={visualSelection.canMoveDown === false ? 'Đã ở vị trí cuối khối chứa' : 'Đưa xuống sau'}
-                      onClick={() => applyVisualPatch('moveDown')}
-                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      <ArrowDown className="w-3 h-3" />
-                      <span>Xuống</span>
-                    </button>
-                    <button
-                      type="button"
-                      title="Đưa lên lớp trên (Z+)"
-                      onClick={() => {
-                        const nextZ = String((parseInt(visualDraft.zIndex || '1', 10) || 1) + 1);
-                        updateVisualDraft({
-                          position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
-                          zIndex: nextZ,
-                          transformModified: true,
-                        });
-                      }}
-                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer"
-                    >
-                      <Layers className="w-3 h-3" />
-                      <span>Z+</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateVisualDraft({
-                          display: visualDraft.display === 'none' ? 'block' : 'none',
-                          transformModified: true,
-                        })
-                      }
-                      className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] hover:bg-black/5 cursor-pointer"
-                    >
-                      {visualDraft.display === 'none' ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                      <span>{visualDraft.display === 'none' ? 'Hiện' : 'Ẩn'}</span>
-                    </button>
-                  </div>
-                </div>
+                              className="w-full"
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                              <span>Độ sáng</span>
+                              <span className="tabular-nums font-medium">{effectCfg.brightnessPct}%</span>
+                            </span>
+                            <input
+                              aria-label="Độ sáng"
+                              type="range"
+                              min="50"
+                              max="150"
+                              step="5"
+                              value={effectCfg.brightnessPct}
+                              onChange={(e) =>
+                                applyElementEffect({ brightnessPct: Number(e.target.value) }, 'filter')
+                              }
+                              className="w-full"
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                              <span>Tương phản</span>
+                              <span className="tabular-nums font-medium">{effectCfg.contrastPct}%</span>
+                            </span>
+                            <input
+                              aria-label="Độ tương phản"
+                              type="range"
+                              min="50"
+                              max="200"
+                              step="5"
+                              value={effectCfg.contrastPct}
+                              onChange={(e) =>
+                                applyElementEffect({ contrastPct: Number(e.target.value) }, 'filter')
+                              }
+                              className="w-full"
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                              <span>Bão hòa màu</span>
+                              <span className="tabular-nums font-medium">{effectCfg.saturatePct}%</span>
+                            </span>
+                            <input
+                              aria-label="Độ bão hòa màu"
+                              type="range"
+                              min="0"
+                              max="200"
+                              step="5"
+                              value={effectCfg.saturatePct}
+                              onChange={(e) =>
+                                applyElementEffect({ saturatePct: Number(e.target.value) }, 'filter')
+                              }
+                              className="w-full"
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                              <span>Đen trắng</span>
+                              <span className="tabular-nums font-medium">{effectCfg.grayscalePct}%</span>
+                            </span>
+                            <input
+                              aria-label="Đen trắng"
+                              type="range"
+                              min="0"
+                              max="100"
+                              step="5"
+                              value={effectCfg.grayscalePct}
+                              onChange={(e) =>
+                                applyElementEffect({ grayscalePct: Number(e.target.value) }, 'filter')
+                              }
+                              className="w-full"
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                              <span>Màu Sepia</span>
+                              <span className="tabular-nums font-medium">{effectCfg.sepiaPct}%</span>
+                            </span>
+                            <input
+                              aria-label="Màu cổ điển Sepia"
+                              type="range"
+                              min="0"
+                              max="100"
+                              step="5"
+                              value={effectCfg.sepiaPct}
+                              onChange={(e) =>
+                                applyElementEffect({ sepiaPct: Number(e.target.value) }, 'filter')
+                              }
+                              className="w-full"
+                            />
+                          </label>
+                        </div>
+                      </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block font-medium mb-1">Màu chữ</label>
-                    <input
-                      type="color"
-                      value={visualDraft.color}
-                      onChange={(e) => updateVisualDraft({ color: e.target.value, colorModified: true })}
-                      className="w-full h-8 rounded border border-[var(--skypec-border)]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium mb-1">Màu nền</label>
-                    <input
-                      type="color"
-                      value={visualDraft.backgroundColor}
-                      onChange={(e) => updateVisualDraft({ backgroundColor: e.target.value, bgModified: true })}
-                      className="w-full h-8 rounded border border-[var(--skypec-border)]"
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block font-medium mb-1">Cỡ chữ</label>
-                    <input
-                      value={visualDraft.fontSize}
-                      onChange={(e) => updateVisualDraft({ fontSize: e.target.value })}
-                      className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium mb-1">Căn lề</label>
-                    <select
-                      value={visualDraft.textAlign}
-                      onChange={(e) => updateVisualDraft({ textAlign: e.target.value })}
-                      className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)]"
+                      {hasAnyEffect && (
+                        <div className="pt-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => applyElementEffect(DEFAULT_ELEMENT_EFFECT_CONFIG, 'reset')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--skypec-border)] hover:bg-black/5 text-xs text-[var(--skypec-ink-muted)] whitespace-nowrap cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3 shrink-0" />
+                            <span>Đặt lại tất cả hiệu ứng</span>
+                          </button>
+                        </div>
+                      )}
+                    </InspectorSection>
+
+                    {/* 5. Màu sắc, Nền & Viền */}
+                    <InspectorSection
+                      testId="section-appearance"
+                      title="Màu sắc, Nền &amp; Viền"
+                      icon={<Palette className="w-3.5 h-3.5 shrink-0" />}
+                      summary={`${Math.round(Number(visualDraft.opacity) * 100)}%`}
+                      open={openSections.appearance}
+                      onToggle={() => toggleSection('appearance')}
                     >
-                      <option value="left">Trái</option>
-                      <option value="center">Giữa</option>
-                      <option value="right">Phải</option>
-                    </select>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block font-medium mb-1">Màu chữ</label>
+                          <input
+                            type="color"
+                            value={visualDraft.color}
+                            onChange={(e) => updateVisualDraft({ color: e.target.value, colorModified: true })}
+                            className="w-full h-8 rounded border border-[var(--skypec-border)]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-medium mb-1">Màu nền</label>
+                          <input
+                            type="color"
+                            value={visualDraft.backgroundColor}
+                            onChange={(e) => updateVisualDraft({ backgroundColor: e.target.value, bgModified: true })}
+                            className="w-full h-8 rounded border border-[var(--skypec-border)]"
+                          />
+                        </div>
+                      </div>
+
+                      <label className="block text-xs">
+                        <span className="flex justify-between text-[var(--skypec-ink-muted)]">
+                          <span>Độ mờ (Opacity)</span>
+                          <span className="tabular-nums font-medium">{Math.round(Number(visualDraft.opacity) * 100)}%</span>
+                        </span>
+                        <input
+                          className="w-full"
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.05"
+                          value={visualDraft.opacity}
+                          onChange={(e) => updateVisualDraft({ opacity: e.target.value })}
+                        />
+                      </label>
+
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <label>
+                          Giãn chữ
+                          <select
+                            className="w-full border border-[var(--skypec-border)] rounded p-1 bg-[var(--skypec-canvas)]"
+                            value={visualDraft.letterSpacing}
+                            onChange={(e) => updateVisualDraft({ letterSpacing: e.target.value })}
+                          >
+                            {Array.from(
+                              new Set([visualDraft.letterSpacing, 'normal', '-1px', '0px', '1px', '2px', '4px'])
+                            ).map((v) => (
+                              <option key={v}>{v}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          Giãn dòng
+                          <select
+                            className="w-full border border-[var(--skypec-border)] rounded p-1 bg-[var(--skypec-canvas)]"
+                            value={visualDraft.lineHeight}
+                            onChange={(e) => updateVisualDraft({ lineHeight: e.target.value })}
+                          >
+                            {Array.from(new Set([visualDraft.lineHeight, 'normal', '1', '1.2', '1.5', '2'])).map(
+                              (v) => (
+                                <option key={v}>{v}</option>
+                              )
+                            )}
+                          </select>
+                        </label>
+                        <div>
+                          <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Bo góc</label>
+                          <input
+                            aria-label="Bo góc"
+                            value={visualDraft.borderRadius}
+                            onChange={(e) => updateVisualDraft({ borderRadius: e.target.value, transformModified: true })}
+                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[var(--skypec-ink-muted)] mb-0.5">Đệm (Padding)</label>
+                          <input
+                            aria-label="Khoảng đệm"
+                            value={visualDraft.padding}
+                            onChange={(e) => updateVisualDraft({ padding: e.target.value, transformModified: true })}
+                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums"
+                          />
+                        </div>
+                        <label>
+                          Kiểu viền
+                          <select
+                            className="w-full border border-[var(--skypec-border)] rounded p-1 bg-[var(--skypec-canvas)]"
+                            value={visualDraft.borderStyle}
+                            onChange={(e) => updateVisualDraft({ borderStyle: e.target.value })}
+                          >
+                            {Array.from(new Set([visualDraft.borderStyle, 'none', 'solid', 'dashed', 'dotted'])).map(
+                              (v) => (
+                                <option key={v}>{v}</option>
+                              )
+                            )}
+                          </select>
+                        </label>
+                        <label>
+                          Độ dày viền
+                          <select
+                            className="w-full border border-[var(--skypec-border)] rounded p-1 bg-[var(--skypec-canvas)]"
+                            value={visualDraft.borderWidth}
+                            onChange={(e) => updateVisualDraft({ borderWidth: e.target.value })}
+                          >
+                            {Array.from(new Set([visualDraft.borderWidth, '0px', '1px', '2px', '3px', '5px'])).map(
+                              (v) => (
+                                <option key={v}>{v}</option>
+                              )
+                            )}
+                          </select>
+                        </label>
+                        <label>
+                          Màu viền
+                          <input
+                            className="w-full h-7 border border-[var(--skypec-border)] rounded"
+                            type="color"
+                            value={/^#[0-9a-f]{6}$/i.test(visualDraft.borderColor) ? visualDraft.borderColor : '#000000'}
+                            onChange={(e) => updateVisualDraft({ borderColor: e.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Đổ bóng
+                          <select
+                            className="w-full border border-[var(--skypec-border)] rounded p-1 bg-[var(--skypec-canvas)]"
+                            value={visualDraft.boxShadow}
+                            onChange={(e) => updateVisualDraft({ boxShadow: e.target.value })}
+                          >
+                            {Array.from(
+                              new Set([
+                                visualDraft.boxShadow,
+                                'none',
+                                '0 2px 6px rgba(0,0,0,.2)',
+                                '0 6px 16px rgba(0,0,0,.3)',
+                              ])
+                            ).map((v) => (
+                              <option key={v}>{v}</option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </InspectorSection>
+
+                    {/* 6. Vị trí & Kích thước */}
+                    <InspectorSection
+                      testId="section-layout-position"
+                      title="Vị trí &amp; Kích thước"
+                      icon={<Layers className="w-3.5 h-3.5 shrink-0" />}
+                      summary={`${visualDraft.left}, ${visualDraft.top}`}
+                      open={openSections.layout}
+                      onToggle={() => toggleSection('layout')}
+                    >
+                      <div className="flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateVisualDraft({
+                              position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
+                              left: '0px',
+                              top: '0px',
+                              right: 'auto',
+                              bottom: 'auto',
+                              transformModified: true,
+                            })
+                          }
+                          className="text-[12px] text-[#006C99] hover:underline cursor-pointer"
+                        >
+                          Đặt lại vị trí
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">X (Trái)</label>
+                          <input
+                            aria-label="Vị trí X"
+                            value={visualDraft.left}
+                            onChange={(e) =>
+                              updateVisualDraft({
+                                position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
+                                left: e.target.value,
+                                transformModified: true,
+                              })
+                            }
+                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">Y (Trên)</label>
+                          <input
+                            aria-label="Vị trí Y"
+                            value={visualDraft.top}
+                            onChange={(e) =>
+                              updateVisualDraft({
+                                position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
+                                top: e.target.value,
+                                transformModified: true,
+                              })
+                            }
+                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">Rộng (Width)</label>
+                          <input
+                            aria-label="Chiều rộng"
+                            value={visualDraft.width}
+                            onChange={(e) => updateVisualDraft({ width: e.target.value, transformModified: true })}
+                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[12px] text-[var(--skypec-ink-muted)] mb-0.5">Cao (Height)</label>
+                          <input
+                            aria-label="Chiều cao"
+                            value={visualDraft.height}
+                            onChange={(e) => updateVisualDraft({ height: e.target.value, transformModified: true })}
+                            className="w-full px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1 text-xs">
+                        {[-10, -1, 1, 10].map((delta) => (
+                          <React.Fragment key={delta}>
+                            {(['left', 'top'] as const).map((axis) => {
+                              const parsed = parseFloat(visualDraft[axis]);
+                              const base = Number.isFinite(parsed) ? parsed : 0;
+                              return (
+                                <button
+                                  key={axis}
+                                  type="button"
+                                  disabled={visualSelection.capability === 'Preview Only'}
+                                  onClick={() =>
+                                    updateVisualDraft({
+                                      ...(visualDraft.position === 'static' ? { position: 'relative' } : {}),
+                                      [axis]: `${Math.round(base + delta)}px`,
+                                      ...(axis === 'left' && visualDraft.right && visualDraft.right !== 'auto'
+                                        ? { right: 'auto' }
+                                        : {}),
+                                      ...(axis === 'top' && visualDraft.bottom && visualDraft.bottom !== 'auto'
+                                        ? { bottom: 'auto' }
+                                        : {}),
+                                      transformModified: true,
+                                    })
+                                  }
+                                  className="border border-[var(--skypec-border)] rounded px-2 py-1 hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
+                                >
+                                  {axis === 'left' ? 'X' : 'Y'} {delta > 0 ? '+' : ''}
+                                  {delta}px
+                                </button>
+                              );
+                            })}
+                          </React.Fragment>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const w = parseFloat(visualDraft.width);
+                            if (Number.isFinite(w) && visualDraft.width.endsWith('px'))
+                              updateVisualDraft({ height: visualDraft.width, transformModified: true });
+                          }}
+                          className="border border-[var(--skypec-border)] rounded px-2 py-1 hover:bg-black/5 cursor-pointer"
+                        >
+                          Vuông hóa
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1 pt-1">
+                        <button
+                          type="button"
+                          disabled={visualSelection.canMoveUp === false}
+                          title={visualSelection.canMoveUp === false ? 'Đã ở vị trí đầu khối chứa' : 'Đưa lên trước'}
+                          onClick={() => applyVisualPatch('moveUp')}
+                          className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                          <span>Lên</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={visualSelection.canMoveDown === false}
+                          title={visualSelection.canMoveDown === false ? 'Đã ở vị trí cuối khối chứa' : 'Đưa xuống sau'}
+                          onClick={() => applyVisualPatch('moveDown')}
+                          className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] hover:bg-black/5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                          <span>Xuống</span>
+                        </button>
+                        <button
+                          type="button"
+                          title="Đưa lên lớp trên (Z+)"
+                          onClick={() => {
+                            const nextZ = String((parseInt(visualDraft.zIndex || '1', 10) || 1) + 1);
+                            updateVisualDraft({
+                              position: visualDraft.position === 'static' ? 'relative' : visualDraft.position,
+                              zIndex: nextZ,
+                              transformModified: true,
+                            });
+                          }}
+                          className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] hover:bg-black/5 cursor-pointer"
+                        >
+                          <Layers className="w-3 h-3" />
+                          <span>Z+</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateVisualDraft({
+                              display: visualDraft.display === 'none' ? 'block' : 'none',
+                              transformModified: true,
+                            })
+                          }
+                          className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] hover:bg-black/5 cursor-pointer"
+                        >
+                          {visualDraft.display === 'none' ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                          <span>{visualDraft.display === 'none' ? 'Hiện' : 'Ẩn'}</span>
+                        </button>
+                      </div>
+                    </InspectorSection>
+
+                    {/* Primary Save / Duplicate / Delete Action Row */}
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void commitVisualDraft()}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold cursor-pointer ${
+                          isVisualDraftDirty(visualDraft)
+                            ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
+                            : 'bg-[#006C99] text-white'
+                        }`}
+                      >
+                        <Save className="w-4 h-4" />
+                        <span>{isVisualDraftDirty(visualDraft) ? 'Lưu thay đổi *' : 'Lưu thay đổi'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyVisualPatch('duplicate')}
+                        className="px-2.5 py-1.5 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+                      >
+                        Nhân bản
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyVisualPatch('delete')}
+                        className="px-2.5 py-1.5 rounded border border-[#B91C1C]/40 text-[#B91C1C] cursor-pointer"
+                      >
+                        Xóa
+                      </button>
+                    </div>
                   </div>
-                </div>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => void commitVisualDraft()}
-                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded font-semibold cursor-pointer ${
-                      isVisualDraftDirty(visualDraft)
-                        ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
-                        : 'bg-[#006C99] text-white'
-                    }`}
-                  >
-                    <Save className="w-4 h-4" />
-                    <span>{isVisualDraftDirty(visualDraft) ? 'Lưu thay đổi *' : 'Lưu thay đổi'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyVisualPatch('duplicate')}
-                    className="px-2.5 py-1.5 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
-                  >
-                    Nhân bản
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyVisualPatch('delete')}
-                    className="px-2.5 py-1.5 rounded border border-[#B91C1C]/40 text-[#B91C1C] cursor-pointer"
-                  >
-                    Xóa
-                  </button>
-                </div>
-              </div>
+                );
+              })()
             ) : (
               <div className="p-3 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] text-[var(--skypec-ink-muted)] space-y-1.5">
                 <p>

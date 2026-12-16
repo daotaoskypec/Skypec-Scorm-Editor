@@ -29,9 +29,92 @@ import {
   clampSlideDurationSec,
   clampTimelineTrack,
   formatTimelineTime,
+  resizeSlideTimelineDuration,
   roundTimelineSec,
 } from '../../core/editor/timelineEngine.ts';
 import { ExportButton } from '../common/ExportButton.tsx';
+
+function BufferedNumberInput({
+  value,
+  min,
+  max,
+  step = 0.1,
+  disabled,
+  testId,
+  onCommit,
+  className,
+}: {
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  disabled?: boolean;
+  testId?: string;
+  onCommit: (nextVal: number) => void;
+  className?: string;
+}) {
+  const [text, setText] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(String(value));
+    }
+  }, [value, focused]);
+
+  const commit = () => {
+    const parsed = parseFloat(text.replace(',', '.'));
+    if (Number.isFinite(parsed)) {
+      onCommit(parsed);
+      setText(String(parsed));
+    } else {
+      setText(String(value));
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      data-testid={testId}
+      disabled={disabled}
+      value={text}
+      onFocus={(e) => {
+        setFocused(true);
+        e.currentTarget.select();
+      }}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => {
+        setFocused(false);
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          const cur = parseFloat(text.replace(',', '.'));
+          const next = roundTimelineSec((Number.isFinite(cur) ? cur : value) + step);
+          const bounded = max !== undefined ? Math.min(max, next) : next;
+          setText(String(bounded));
+          onCommit(bounded);
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          const cur = parseFloat(text.replace(',', '.'));
+          const next = roundTimelineSec((Number.isFinite(cur) ? cur : value) - step);
+          const bounded = min !== undefined ? Math.max(min, next) : next;
+          setText(String(bounded));
+          onCommit(bounded);
+        } else if (e.key === 'Escape') {
+          setText(String(value));
+          setFocused(false);
+          e.currentTarget.blur();
+        }
+      }}
+      className={className}
+    />
+  );
+}
 
 function TrackKindIcon({ kind }: { kind: TimelineItemKind }) {
   const cls = 'w-3.5 h-3.5 shrink-0';
@@ -108,10 +191,12 @@ export const TimelinePanel: React.FC = () => {
 
   const [selectedSelector, setSelectedSelector] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [durationInputText, setDurationInputText] = useState<string>('10');
+  const [durationInputFocused, setDurationInputFocused] = useState<boolean>(false);
 
   const rulerScrollRef = useRef<HTMLDivElement | null>(null);
   const dragCtxRef = useRef<{
-    mode: 'playhead' | 'move' | 'resize-left' | 'resize-right';
+    mode: 'playhead' | 'move' | 'resize-left' | 'resize-right' | 'slide-end';
     selector?: string;
     startClientX: number;
     origStart: number;
@@ -152,7 +237,7 @@ export const TimelinePanel: React.FC = () => {
     };
   }, [timelinePlaying]);
 
-  // Pointer drag/resize listeners for playhead scrubbing & clip bar adjustments
+  // Pointer drag/resize listeners for playhead scrubbing, slide duration boundary & clip bar adjustments
   useEffect(() => {
     const onMove = (ev: PointerEvent) => {
       const drag = dragCtxRef.current;
@@ -162,6 +247,7 @@ export const TimelinePanel: React.FC = () => {
       if (!draft) return;
       const slideDur = draft.config.durationSec;
       const zoom = st.timelineZoomPx;
+      const snap = (v: number) => Math.round(v * 10) / 10;
 
       if (drag.mode === 'playhead') {
         const lane = rulerScrollRef.current;
@@ -172,9 +258,25 @@ export const TimelinePanel: React.FC = () => {
         return;
       }
 
+      if (drag.mode === 'slide-end') {
+        const dxSec = (ev.clientX - drag.startClientX) / zoom;
+        const nextSlideDur = clampSlideDurationSec(snap(drag.origDur + dxSec));
+        st.updateTimelineDraft(
+          (prev) => {
+            const resized = resizeSlideTimelineDuration(prev.config, prev.tracks, nextSlideDur);
+            return {
+              ...prev,
+              config: resized.config,
+              tracks: resized.tracks,
+            };
+          },
+          { sig: 'slide-end-drag' }
+        );
+        return;
+      }
+
       if (!drag.selector) return;
       const dxSec = (ev.clientX - drag.startClientX) / zoom;
-      const snap = (v: number) => Math.round(v * 10) / 10;
 
       if (drag.mode === 'move') {
         const maxStart = Math.max(0, slideDur - drag.origDur);
@@ -233,26 +335,34 @@ export const TimelinePanel: React.FC = () => {
 
   const draft = timelineDraft;
   const durationSec = draft?.config.durationSec ?? 10;
+
+  useEffect(() => {
+    if (!durationInputFocused) {
+      setDurationInputText(String(durationSec));
+    }
+  }, [durationSec, durationInputFocused]);
+
   const tracks = draft?.tracks ?? [];
   const selectedTrack: TimelineTrackItem | null = useMemo(
     () => tracks.find((t) => t.selector === selectedSelector) ?? tracks[0] ?? null,
     [tracks, selectedSelector]
   );
 
-  // Ruler ticks spaced cleanly according to zoom level
+  // Ruler ticks spaced cleanly according to zoom level (+ 4s trailing extension room for dragging slide end)
   const tickStepSec = timelineZoomPx < 36 ? 2 : timelineZoomPx < 70 ? 1 : 0.5;
+  const rulerSpanSec = durationSec + 4;
   const ticks = useMemo(() => {
     const out: number[] = [];
-    for (let t = 0; t <= durationSec + 0.001; t += tickStepSec) {
+    for (let t = 0; t <= rulerSpanSec + 0.001; t += tickStepSec) {
       out.push(Math.round(t * 10) / 10);
     }
     return out;
-  }, [durationSec, tickStepSec]);
+  }, [rulerSpanSec, tickStepSec]);
 
   if (!activeProject) return null;
   const proj = activeProject.project;
 
-  const trackCanvasWidthPx = Math.max(480, Math.ceil(durationSec * timelineZoomPx) + 48);
+  const trackCanvasWidthPx = Math.max(520, Math.ceil(rulerSpanSec * timelineZoomPx) + 64);
   const playheadPx = Math.round(timelinePlayheadSec * timelineZoomPx);
 
   const selectTrackRow = (selector: string) => {
@@ -273,9 +383,9 @@ export const TimelinePanel: React.FC = () => {
   const handleTrackNumericChange = (
     selector: string,
     field: 'startSec' | 'durationSec' | 'fadeInSec' | 'fadeOutSec',
-    rawVal: string
+    rawVal: string | number
   ) => {
-    const num = Number(rawVal);
+    const num = typeof rawVal === 'number' ? rawVal : Number(rawVal);
     if (!Number.isFinite(num)) return;
     updateTimelineDraft(
       (prev) => ({
@@ -286,8 +396,29 @@ export const TimelinePanel: React.FC = () => {
             : tr
         ),
       }),
-      { sig: `num:${selector}:${field}` }
+      { sig: `num:${selector}:${field}`, immediateUndo: true }
     );
+  };
+
+  const applySlideDurationTarget = (rawTarget: unknown) => {
+    const parsed = typeof rawTarget === 'string' ? parseFloat(rawTarget.replace(',', '.')) : Number(rawTarget);
+    if (!Number.isFinite(parsed)) {
+      setDurationInputText(String(durationSec));
+      return;
+    }
+    const clamped = clampSlideDurationSec(parsed);
+    updateTimelineDraft(
+      (prev) => {
+        const resized = resizeSlideTimelineDuration(prev.config, prev.tracks, clamped);
+        return {
+          ...prev,
+          config: resized.config,
+          tracks: resized.tracks,
+        };
+      },
+      { sig: 'slide-duration', immediateUndo: true }
+    );
+    setDurationInputText(String(clamped));
   };
 
   const handleSave = async () => {
@@ -371,31 +502,68 @@ export const TimelinePanel: React.FC = () => {
             {formatTimelineTime(timelinePlayheadSec)} / {formatTimelineTime(durationSec)}
           </span>
 
-          {/* Slide total duration */}
-          <label className="inline-flex items-center gap-1 whitespace-nowrap">
+          {/* Slide total duration (buffered free typing + quick +/- steps) */}
+          <div className="inline-flex items-center gap-1 whitespace-nowrap border border-[var(--skypec-border)] rounded bg-[var(--skypec-surface)] px-1.5 py-0.5">
             <Clock className="w-3.5 h-3.5 text-[var(--skypec-ink-muted)]" />
             <span className="text-[var(--skypec-ink-muted)]">Slide (s):</span>
+            <button
+              type="button"
+              data-testid="timeline-duration-minus5-btn"
+              disabled={!draft || durationSec <= 1}
+              onClick={() => applySlideDurationTarget(Math.max(1, durationSec - 5))}
+              title="Giảm 5 giây thời lượng slide"
+              className="px-1.5 py-0.5 rounded border border-[var(--skypec-border)] hover:bg-black/5 tabular-nums font-medium cursor-pointer disabled:opacity-40"
+            >
+              -5s
+            </button>
             <input
-              type="number"
-              min={1}
-              max={600}
-              step={0.5}
+              type="text"
+              inputMode="decimal"
+              aria-label="Thời lượng slide (giây)"
               data-testid="timeline-duration-input"
-              value={durationSec}
+              value={durationInputText}
               disabled={!draft}
-              onChange={(e) => {
-                const nextDur = clampSlideDurationSec(e.target.value);
-                updateTimelineDraft(
-                  (prev) => ({
-                    ...prev,
-                    config: { ...prev.config, durationSec: nextDur },
-                  }),
-                  { sig: 'slide-duration' }
-                );
+              onFocus={(e) => {
+                setDurationInputFocused(true);
+                e.currentTarget.select();
               }}
-              className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] tabular-nums text-right"
+              onChange={(e) => setDurationInputText(e.target.value)}
+              onBlur={() => {
+                setDurationInputFocused(false);
+                applySlideDurationTarget(durationInputText);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                } else if (e.key === 'Escape') {
+                  setDurationInputText(String(durationSec));
+                  setDurationInputFocused(false);
+                  e.currentTarget.blur();
+                }
+              }}
+              className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums text-right font-semibold"
             />
-          </label>
+            <button
+              type="button"
+              data-testid="timeline-duration-plus5-btn"
+              disabled={!draft || durationSec >= 3600}
+              onClick={() => applySlideDurationTarget(durationSec + 5)}
+              title="Tăng thêm 5 giây cho slide"
+              className="px-1.5 py-0.5 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[#006C99] tabular-nums font-semibold cursor-pointer disabled:opacity-40"
+            >
+              +5s
+            </button>
+            <button
+              type="button"
+              data-testid="timeline-duration-plus10-btn"
+              disabled={!draft || durationSec >= 3600}
+              onClick={() => applySlideDurationTarget(durationSec + 10)}
+              title="Tăng thêm 10 giây cho slide"
+              className="px-1.5 py-0.5 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[#006C99] tabular-nums font-semibold cursor-pointer disabled:opacity-40"
+            >
+              +10s
+            </button>
+          </div>
 
           {/* Zoom controls */}
           <div className="inline-flex items-center gap-0.5 border border-[var(--skypec-border)] rounded bg-[var(--skypec-surface)] p-0.5">
@@ -532,62 +700,58 @@ export const TimelinePanel: React.FC = () => {
             </div>
             <label className="inline-flex items-center gap-1 whitespace-nowrap">
               <span className="text-[var(--skypec-ink-muted)]">Bắt đầu (s):</span>
-              <input
-                type="number"
+              <BufferedNumberInput
                 min={0}
                 max={Math.max(0, roundTimelineSec(durationSec - 0.3))}
-                step={0.1}
-                data-testid="timeline-track-start-input"
+                step={0.5}
+                testId="timeline-track-start-input"
                 disabled={selectedTrack.locked}
                 value={selectedTrack.startSec}
-                onChange={(e) => handleTrackNumericChange(selectedTrack.selector, 'startSec', e.target.value)}
+                onCommit={(val) => handleTrackNumericChange(selectedTrack.selector, 'startSec', val)}
                 className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums text-right disabled:opacity-50"
               />
             </label>
             <label className="inline-flex items-center gap-1 whitespace-nowrap">
               <span className="text-[var(--skypec-ink-muted)]">Thời lượng (s):</span>
-              <input
-                type="number"
+              <BufferedNumberInput
                 min={0.3}
                 max={durationSec}
-                step={0.1}
-                data-testid="timeline-track-duration-input"
+                step={0.5}
+                testId="timeline-track-duration-input"
                 disabled={selectedTrack.locked}
                 value={selectedTrack.durationSec}
-                onChange={(e) => handleTrackNumericChange(selectedTrack.selector, 'durationSec', e.target.value)}
+                onCommit={(val) => handleTrackNumericChange(selectedTrack.selector, 'durationSec', val)}
                 className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums text-right disabled:opacity-50"
               />
             </label>
             <label className="inline-flex items-center gap-1 whitespace-nowrap">
               <span className="text-[var(--skypec-ink-muted)]">Hiện dần (s):</span>
-              <input
-                type="number"
+              <BufferedNumberInput
                 min={0}
                 max={selectedTrack.durationSec}
                 step={0.1}
                 disabled={selectedTrack.locked}
                 value={selectedTrack.fadeInSec}
-                onChange={(e) => handleTrackNumericChange(selectedTrack.selector, 'fadeInSec', e.target.value)}
+                onCommit={(val) => handleTrackNumericChange(selectedTrack.selector, 'fadeInSec', val)}
                 className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums text-right disabled:opacity-50"
               />
             </label>
             <label className="inline-flex items-center gap-1 whitespace-nowrap">
               <span className="text-[var(--skypec-ink-muted)]">Ẩn dần (s):</span>
-              <input
-                type="number"
+              <BufferedNumberInput
                 min={0}
                 max={selectedTrack.durationSec}
                 step={0.1}
                 disabled={selectedTrack.locked}
                 value={selectedTrack.fadeOutSec}
-                onChange={(e) => handleTrackNumericChange(selectedTrack.selector, 'fadeOutSec', e.target.value)}
+                onCommit={(val) => handleTrackNumericChange(selectedTrack.selector, 'fadeOutSec', val)}
                 className="w-14 px-1.5 py-0.5 rounded border border-[var(--skypec-border)] bg-[var(--skypec-canvas)] tabular-nums text-right disabled:opacity-50"
               />
             </label>
             <button
               type="button"
               disabled={selectedTrack.locked}
-              onClick={() => handleTrackNumericChange(selectedTrack.selector, 'startSec', String(timelinePlayheadSec))}
+              onClick={() => handleTrackNumericChange(selectedTrack.selector, 'startSec', timelinePlayheadSec)}
               className="px-2 py-0.5 rounded border border-[var(--skypec-border)] hover:bg-[#E6F2F7] text-[#006C99] font-medium whitespace-nowrap cursor-pointer disabled:opacity-40"
             >
               Đặt bắt đầu tại Playhead
@@ -599,7 +763,7 @@ export const TimelinePanel: React.FC = () => {
                 handleTrackNumericChange(
                   selectedTrack.selector,
                   'durationSec',
-                  String(Math.max(0.3, roundTimelineSec(durationSec - selectedTrack.startSec)))
+                  Math.max(0.3, roundTimelineSec(durationSec - selectedTrack.startSec))
                 )
               }
               className="px-2 py-0.5 rounded border border-[var(--skypec-border)] hover:bg-black/5 whitespace-nowrap cursor-pointer disabled:opacity-40"
@@ -785,11 +949,28 @@ export const TimelinePanel: React.FC = () => {
                     </div>
                   );
                 })}
-                {/* Slide End Boundary Marker */}
+                {/* Draggable Slide End Boundary Marker (ActivePresenter-style slide end resize) */}
                 <div
+                  data-testid="timeline-slide-end-handle"
+                  title="Kéo sang trái/phải để tăng hoặc giảm thời lượng slide"
+                  onPointerDown={(ev) => {
+                    ev.stopPropagation();
+                    setTimelinePlaying(false);
+                    dragCtxRef.current = {
+                      mode: 'slide-end',
+                      startClientX: ev.clientX,
+                      origStart: 0,
+                      origDur: durationSec,
+                    };
+                  }}
                   style={{ left: `${Math.round(durationSec * timelineZoomPx)}px` }}
-                  className="absolute top-0 bottom-0 w-0.5 bg-[#006C99]/50 pointer-events-none"
-                />
+                  className="absolute top-0 bottom-0 w-3 -ml-1.5 cursor-ew-resize z-30 group flex justify-center"
+                >
+                  <div className="w-0.5 h-full bg-[#006C99] group-hover:w-1 transition-all" />
+                  <span className="absolute top-0.5 left-1.5 px-1 rounded bg-[#006C99] text-white text-[9px] font-mono tabular-nums whitespace-nowrap shadow-xs">
+                    {durationSec}s
+                  </span>
+                </div>
               </div>
 
               {/* Track Lanes */}

@@ -19,7 +19,11 @@ describe('elementEffects pure module', () => {
     assert.ok(css.includes('@keyframes studioFxFadeIn'));
     assert.ok(css.includes('@keyframes studioFxFloat'));
     assert.ok(css.includes('@keyframes studioFxSpinSlow'));
+    assert.ok(css.includes('@keyframes studioFxFlipInX'));
+    assert.ok(css.includes('@keyframes studioFxHeartbeat'));
+    assert.ok(css.includes('@keyframes studioFxZoomOut'));
     assert.ok(css.includes(`[${STUDIO_EFFECT_HOVER_ATTR}="lift"]:hover`));
+    assert.ok(css.includes(`[${STUDIO_EFFECT_HOVER_ATTR}="shineBorder"]:hover`));
   });
 
   it('builds valid style and attribute patches and round-trips through parser', () => {
@@ -31,23 +35,31 @@ describe('elementEffects pure module', () => {
       delaySec: 0.3,
       hover: 'glow' as const,
       rotateDeg: -12,
+      scalePct: 120,
       blurPx: 1.5,
       brightnessPct: 115,
+      contrastPct: 110,
+      saturatePct: 130,
+      grayscalePct: 20,
+      sepiaPct: 15,
     };
     const patch = buildEffectPatchFromConfig(cfg);
     assert.ok(patch.styles.animation.includes('studioFxSlideUp'));
     assert.ok(patch.styles.animation.includes('1.25s'));
     assert.ok(patch.styles.animation.includes('0.3s'));
     assert.ok(patch.styles.animation.includes('infinite'));
-    assert.equal(patch.styles.transform, 'rotate(-12deg)');
-    assert.equal(patch.styles.filter, 'blur(1.5px) brightness(115%)');
+    assert.equal(patch.styles.transform, 'rotate(-12deg) scale(1.2)');
+    assert.equal(
+      patch.styles.filter,
+      'blur(1.5px) brightness(115%) contrast(110%) saturate(130%) grayscale(20%) sepia(15%)'
+    );
     assert.equal(patch.attributes[STUDIO_EFFECT_HOVER_ATTR], 'glow');
 
     const parsed = parseEffectConfigFromElement(patch.styles, patch.attributes);
     assert.deepEqual(parsed, cfg);
   });
 
-  it('parses computed matrix transform back into rotateDeg', () => {
+  it('parses computed matrix transform back into rotateDeg and scalePct', () => {
     // 90 deg rotation matrix: (0, 1, -1, 0, 0, 0)
     const parsed = parseEffectConfigFromElement({
       animation: 'none 0s ease 0s 1 normal none running none',
@@ -56,8 +68,10 @@ describe('elementEffects pure module', () => {
     });
     assert.equal(parsed.preset, 'none');
     assert.equal(parsed.rotateDeg, 90);
+    assert.equal(parsed.scalePct, 100);
     assert.equal(parsed.blurPx, 0);
     assert.equal(parsed.brightnessPct, 100);
+    assert.equal(parsed.contrastPct, 100);
   });
 
   it('idempotently injects effects style tag only when effects exist or forced', () => {

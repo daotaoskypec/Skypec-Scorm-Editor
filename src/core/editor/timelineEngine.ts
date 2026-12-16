@@ -33,7 +33,7 @@ export function roundTimelineSec(val: number): number {
 export function clampSlideDurationSec(raw: unknown): number {
   const num = Number(raw);
   if (!Number.isFinite(num)) return DEFAULT_SLIDE_TIMELINE_CONFIG.durationSec;
-  return roundTimelineSec(Math.max(1, Math.min(600, num)));
+  return roundTimelineSec(Math.max(1, Math.min(3600, num)));
 }
 
 export function normalizeSlideTimelineConfig(
@@ -104,6 +104,29 @@ export function clampTimelineTrack(
     hidden: Boolean(raw.hidden),
     locked: Boolean(raw.locked),
   };
+}
+
+export function resizeSlideTimelineDuration(
+  config: SlideTimelineConfig,
+  tracks: TimelineTrackItem[],
+  nextDurationRaw: unknown
+): { config: SlideTimelineConfig; tracks: TimelineTrackItem[] } {
+  const oldDur = clampSlideDurationSec(config.durationSec);
+  const nextDur = clampSlideDurationSec(nextDurationRaw);
+  const nextConfig: SlideTimelineConfig = {
+    ...config,
+    durationSec: nextDur,
+  };
+  const nextTracks = tracks.map((tr) => {
+    const prevEnd = roundTimelineSec(tr.startSec + tr.durationSec);
+    // When increasing slide duration, tracks previously pinned to the slide end automatically expand
+    if (nextDur > oldDur && !tr.locked && Math.abs(prevEnd - oldDur) <= 0.15) {
+      const expandedDur = Math.max(0.3, roundTimelineSec(nextDur - tr.startSec));
+      return clampTimelineTrack({ ...tr, durationSec: expandedDur }, nextDur);
+    }
+    return clampTimelineTrack(tr, nextDur);
+  });
+  return { config: nextConfig, tracks: nextTracks };
 }
 
 export function computeElementVisualStateAtTime(

@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyTimelineToHtml,
+  clampSlideDurationSec,
   clampTimelineTrack,
   computeElementVisualStateAtTime,
   extractTimelineFromHtml,
   formatTimelineTime,
+  resizeSlideTimelineDuration,
   TIMELINE_CFG_SCRIPT_ID,
   TIMELINE_RUNTIME_SCRIPT_ID,
 } from '../../src/core/editor/timelineEngine.ts';
@@ -37,6 +39,44 @@ test('clampTimelineTrack bounds start, duration, and fade durations inside slide
   assert.ok(clamped.fadeInSec + clamped.fadeOutSec <= 2.01);
   assert.equal(clamped.fadeInSec, 1);
   assert.equal(clamped.fadeOutSec, 1);
+});
+
+test('resizeSlideTimelineDuration supports durations up to 3600s and stretches full-slide tracks', () => {
+  assert.equal(clampSlideDurationSec(450), 450);
+  assert.equal(clampSlideDurationSec(4000), 3600);
+
+  const res = resizeSlideTimelineDuration(
+    { durationSec: 10, autoPlay: true, autoAdvance: false, showPlayerBar: true },
+    [
+      {
+        selector: '#bg',
+        label: 'Nền slide',
+        kind: 'element',
+        startSec: 0,
+        durationSec: 10,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        hidden: false,
+        locked: false,
+      },
+      {
+        selector: '#badge',
+        label: 'Nhãn phụ',
+        kind: 'text',
+        startSec: 1,
+        durationSec: 4,
+        fadeInSec: 0.3,
+        fadeOutSec: 0,
+        hidden: false,
+        locked: false,
+      },
+    ],
+    25
+  );
+
+  assert.equal(res.config.durationSec, 25);
+  assert.equal(res.tracks[0].durationSec, 25);
+  assert.equal(res.tracks[1].durationSec, 4);
 });
 
 test('computeElementVisualStateAtTime accurately resolves before, entering, active, exiting, after, and hidden', () => {
