@@ -397,3 +397,55 @@ test('reindex retains versions and learner state, and missing snapshots can be i
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('preferredProjectId restores exact workspace ID and WAL checkpoint persists across DB restarts', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scorm-wal-persist-'));
+  const dbPath = path.join(tmpDir, 'studio.sqlite');
+  const workspacesRoot = path.join(tmpDir, 'workspaces');
+  fs.mkdirSync(workspacesRoot, { recursive: true });
+
+  try {
+    const db1 = new StudioDatabase(dbPath);
+    const zip = await buildScorm12FixtureZip();
+    const first = await importScormZipBuffer({
+      db: db1,
+      workspacesRoot,
+      zipBuffer: zip,
+      originalFileName: 'course.zip',
+      sourceType: 'zip',
+      preferredProjectId: 'prj-a1b2c3d4',
+    });
+    assert.equal(first.project.id, 'prj-a1b2c3d4');
+
+    // Duplicate preferredProjectId safely allocates a fresh unique ID instead of overwriting
+    const duplicate = await importScormZipBuffer({
+      db: db1,
+      workspacesRoot,
+      zipBuffer: zip,
+      originalFileName: 'course-copy.zip',
+      sourceType: 'zip',
+      preferredProjectId: 'prj-a1b2c3d4',
+    });
+    assert.notEqual(duplicate.project.id, 'prj-a1b2c3d4');
+    assert.match(duplicate.project.id, /^prj-[a-f0-9]{8}$/);
+
+    db1.saveRuntimeValues('prj-a1b2c3d4', 'learner-1', 'attempt-1', 'ITEM_1', {
+      'cmi.core.lesson_status': 'completed',
+    });
+    db1.checkpoint('TRUNCATE');
+    db1.close();
+
+    // Simulate clean server restart with fresh StudioDatabase instance
+    const db2 = new StudioDatabase(dbPath);
+    const persistedProjects = db2.listProjects();
+    assert.equal(persistedProjects.length, 2);
+    assert.ok(db2.getProjectRow('prj-a1b2c3d4'));
+    assert.deepEqual(db2.getRuntimeValues('prj-a1b2c3d4', 'learner-1', 'attempt-1', 'ITEM_1'), {
+      'cmi.core.lesson_status': 'completed',
+    });
+    db2.close();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

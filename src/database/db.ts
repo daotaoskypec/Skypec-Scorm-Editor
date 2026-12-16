@@ -20,8 +20,26 @@ export class StudioDatabase {
     }
     this.db = new DatabaseSync(dbFilePath);
     this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA synchronous = NORMAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.migrate();
+  }
+
+  public checkpoint(mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE') {
+    try {
+      this.db.exec(`PRAGMA wal_checkpoint(${mode});`);
+    } catch {
+      // Ignore transient busy lock on checkpoint
+    }
+  }
+
+  public close() {
+    this.checkpoint('TRUNCATE');
+    try {
+      this.db.close();
+    } catch {
+      // Ignore close error if already closed
+    }
   }
 
   private migrate() {

@@ -13,8 +13,9 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import { type CenterTab, useStudioStore } from './store/useStudioStore.ts';
+import { type CenterTab, hasPendingEdits, useStudioStore } from './store/useStudioStore.ts';
 import { t } from './shared/locales.ts';
+import { scheduleVaultSnapshotSync } from './core/session/browserProjectVault.ts';
 import { HeaderBar } from './components/common/HeaderBar.tsx';
 import { CreateHtml5Modal, GuideModal, SettingsModal } from './components/common/Modals.tsx';
 import { DashboardView } from './components/dashboard/DashboardView.tsx';
@@ -41,10 +42,25 @@ export default function App() {
     setCenterTab,
     currentSlideContext,
     fetchProjects,
+    bootstrapWorkspaceSession,
     openProject,
     notice,
     setNotice,
   } = useStudioStore();
+  const dirty = useStudioStore(hasPendingEdits);
+  const autoSaveDraftSig = useStudioStore((s) => {
+    if (!s.activeProject) return '';
+    return [
+      s.activeProject.project.id,
+      s.timelineDirty ? JSON.stringify(s.timelineDraft) : '',
+      s.pendingTimelines.length,
+      s.visualDraft ? JSON.stringify(s.visualDraft.changedStyles) + (s.visualDraft.textModified ? s.visualDraft.textContent : '') : '',
+      JSON.stringify(s.textDrafts),
+      s.quizDraft ? `${s.quizDraft.dirtyFiles.join(',')}:${s.quizDraft.items.length}` : '',
+      s.manifestDraft?.dirty ? `${s.manifestDraft.mode}:${s.manifestDraft.xmlDraft.length}` : '',
+      s.openTabs.map((t) => `${t.relPath}:${t.content !== t.savedContent ? t.content.length : 0}`).join('|'),
+    ].join('::');
+  });
 
   const [width, setWidth] = useState(window.innerWidth);
   const [leftPreference, setLeftPreference] = useState<boolean>();
@@ -93,8 +109,47 @@ export default function App() {
   }, [compact, guideOpen, settingsOpen, html5ModalOpen]);
 
   useEffect(() => {
-    fetchProjects();
-  }, [fetchProjects]);
+    void bootstrapWorkspaceSession();
+  }, [bootstrapWorkspaceSession]);
+
+  // Debounced auto-save when pending edits exist and user pauses interaction
+  useEffect(() => {
+    if (!activeProject || !dirty) return;
+    let pointerDown = false;
+    const onDown = () => {
+      pointerDown = true;
+    };
+    const onUp = () => {
+      pointerDown = false;
+    };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('pointerup', onUp, true);
+
+    const timer = setTimeout(() => {
+      if (pointerDown || document.querySelector('dialog[open], [role="dialog"]')) return;
+      const st = useStudioStore.getState();
+      if (st.activeProject && hasPendingEdits(st)) {
+        void st.flushPendingEdits(st.activeProject.project.id);
+      }
+    }, 2800);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') return;
+      if (pointerDown || document.querySelector('dialog[open], [role="dialog"]')) return;
+      const st = useStudioStore.getState();
+      if (st.activeProject && hasPendingEdits(st)) {
+        void st.flushPendingEdits(st.activeProject.project.id);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('pointerup', onUp, true);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [activeProject, dirty, autoSaveDraftSig]);
 
   useEffect(() => {
     if (!notice) return;
@@ -283,6 +338,8 @@ export default function App() {
         onCreated={async (id) => {
           await fetchProjects();
           await openProject(id);
+          const created = useStudioStore.getState().activeProject?.project;
+          if (created) scheduleVaultSnapshotSync(created, 200);
         }}
       />
     </div>

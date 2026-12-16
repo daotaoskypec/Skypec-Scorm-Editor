@@ -18,12 +18,22 @@ import type {
   VendorDetectionResult,
   VisualElementSelection,
 } from '../shared/types.ts';
-import { fetchJson, parseJsonResponse } from '../shared/apiClient.ts';
+import { fetchJson, parseJsonResponse, uploadFileSmart } from '../shared/apiClient.ts';
 import {
   clampSlideDurationSec,
   clampTimelineTrack,
   normalizeSlideTimelineConfig,
 } from '../core/editor/timelineEngine.ts';
+import {
+  clearStudioSession,
+  loadStudioSession,
+  saveStudioSession,
+  type PersistedStudioSession,
+} from '../core/session/sessionPersistence.ts';
+import {
+  listVaultProjects,
+  scheduleVaultSnapshotSync,
+} from '../core/session/browserProjectVault.ts';
 
 export type CenterTab =
   | 'player'
@@ -269,7 +279,8 @@ interface StudioState {
   setBottomOpen: (open: boolean) => void;
 
   fetchProjects: () => Promise<void>;
-  openProject: (projectId: string) => Promise<void>;
+  bootstrapWorkspaceSession: () => Promise<void>;
+  openProject: (projectId: string, opts?: { restoreSession?: PersistedStudioSession | null }) => Promise<void>;
   closeProject: () => void;
   setActiveProjectPayload: (payload: ActiveProjectData) => void;
   resetWorkspaceAfterMutation: (payload: ActiveProjectData, opts?: { clearTabs?: boolean }) => void;
@@ -379,6 +390,30 @@ function preference(key: string, value?: string) {
   }
 }
 
+let activeBootstrapPromise: Promise<void> | null = null;
+
+function persistActiveSessionFromState(s: StudioState) {
+  if (!s.activeProject) return;
+  saveStudioSession({
+    projectId: s.activeProject.project.id,
+    centerTab: s.centerTab,
+    activeScoId: s.activeScoId,
+    leftTab: s.leftTab,
+    rightTab: s.rightTab,
+    bottomTab: s.bottomTab,
+    bottomOpen: s.bottomOpen,
+  });
+}
+
+function collectScoIds(items: NonNullable<ActiveProjectData['manifest']>['organizations'][number]['items']): Set<string> {
+  const ids = new Set<string>();
+  for (const it of items) {
+    if (it.launchUrl) ids.add(it.identifier);
+    for (const childId of collectScoIds(it.children)) ids.add(childId);
+  }
+  return ids;
+}
+
 export const useStudioStore = create<StudioState>((set, get) => ({
   language: preference('language') === 'en' ? 'en' : 'vi',
   darkMode: preference('theme') === 'dark',
@@ -455,7 +490,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return { darkMode: next };
     }),
   setNotice: (notice) => set({ notice }),
-  setLeftTab: (leftTab) => set({ leftTab }),
+  setLeftTab: (leftTab) => {
+    set({ leftTab });
+    persistActiveSessionFromState(get());
+  },
   setCenterTab: (nextTab) => {
     const s = get();
     if (nextTab === 'code' && s.activeCodePath) {
@@ -488,14 +526,25 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         draft: JSON.parse(JSON.stringify(s.visualDraft)),
       };
       set({ centerTab: nextTab, ...enterVisualPatch });
+      persistActiveSessionFromState(get());
       void get().commitVisualDraft({ snapshot, silent: true });
       return;
     }
     set({ centerTab: nextTab, ...enterVisualPatch });
+    persistActiveSessionFromState(get());
   },
-  setRightTab: (rightTab) => set({ rightTab }),
-  setBottomTab: (bottomTab) => set({ bottomTab, bottomOpen: true }),
-  setBottomOpen: (bottomOpen) => set(bottomOpen ? { bottomOpen } : { bottomOpen, timelinePlaying: false }),
+  setRightTab: (rightTab) => {
+    set({ rightTab });
+    persistActiveSessionFromState(get());
+  },
+  setBottomTab: (bottomTab) => {
+    set({ bottomTab, bottomOpen: true });
+    persistActiveSessionFromState(get());
+  },
+  setBottomOpen: (bottomOpen) => {
+    set(bottomOpen ? { bottomOpen } : { bottomOpen, timelinePlaying: false });
+    persistActiveSessionFromState(get());
+  },
 
   fetchProjects: async () => {
     set({ loadingProjects: true });
@@ -507,7 +556,66 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
-  openProject: async (projectId) => {
+  bootstrapWorkspaceSession: async () => {
+    if (activeBootstrapPromise) return activeBootstrapPromise;
+    activeBootstrapPromise = (async () => {
+      await get().fetchProjects();
+      const savedSession = loadStudioSession();
+      let currentProjects = get().projects;
+      const serverIds = new Set(currentProjects.map((p) => p.id));
+
+      // Recover any user SCORM packages backed up in browser IndexedDB if server workspace reset
+      try {
+        const vaultRecords = await listVaultProjects();
+        const missing = vaultRecords.filter(
+          (rec) =>
+            !serverIds.has(rec.projectId) &&
+            (rec.sourceType !== 'fixture' || rec.projectId === savedSession?.projectId)
+        );
+        if (missing.length > 0) {
+          let restoredCount = 0;
+          for (const rec of missing) {
+            try {
+              const fileName = rec.name.toLowerCase().endsWith('.zip') ? rec.name : `${rec.name || rec.projectId}.zip`;
+              const file = new File([rec.zipBlob], fileName, { type: 'application/zip' });
+              await uploadFileSmart('/api/projects/import-zip', file, {
+                preferredProjectId: rec.projectId,
+              });
+              restoredCount += 1;
+            } catch {
+              // Skip corrupted or oversized backup entry
+            }
+          }
+          if (restoredCount > 0) {
+            await get().fetchProjects();
+            currentProjects = get().projects;
+            set({
+              notice: {
+                type: 'info',
+                text: `Đã tự động khôi phục ${restoredCount} gói SCORM từ bộ nhớ trình duyệt.`,
+              },
+            });
+          }
+        }
+      } catch {
+        // Ignore IndexedDB unavailability
+      }
+
+      if (!get().activeProject && savedSession) {
+        const exists = currentProjects.some((p) => p.id === savedSession.projectId);
+        if (exists) {
+          await get().openProject(savedSession.projectId, { restoreSession: savedSession });
+        } else {
+          clearStudioSession();
+        }
+      }
+    })().finally(() => {
+      activeBootstrapPromise = null;
+    });
+    return activeBootstrapPromise;
+  },
+
+  openProject: async (projectId, opts) => {
     set({ loadingProject: true });
     try {
       const data = await fetchJson<ActiveProjectData>(`/api/projects/${projectId}`, undefined, 'Không thể tải dữ liệu dự án');
@@ -523,13 +631,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         return null;
       };
       const defaultSco = firstOrg ? findFirstSco(firstOrg.items) : null;
+      const validScos = firstOrg ? collectScoIds(firstOrg.items) : new Set<string>();
+      const restored = opts?.restoreSession?.projectId === projectId ? opts.restoreSession : null;
+      const targetSco =
+        restored?.activeScoId && validScos.has(restored.activeScoId)
+          ? restored.activeScoId
+          : defaultSco;
 
-      // Load runtime state & logs for default SCO
+      // Load runtime state & logs for target SCO
       let runtimeValues: Record<string, string> = {};
       let runtimeLogs: RuntimeLogEntry[] = [];
       try {
         const rtRes = await fetch(
-          `/api/projects/${projectId}/runtime?attemptId=attempt-1&scoId=${encodeURIComponent(defaultSco ?? '')}`
+          `/api/projects/${projectId}/runtime?attemptId=attempt-1&scoId=${encodeURIComponent(targetSco ?? '')}`
         );
         if (rtRes.ok) {
           const rtData = await parseJsonResponse<{ values?: Record<string, string>; logs?: RuntimeLogEntry[] }>(rtRes);
@@ -543,8 +657,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       set((s) => ({
         activeProject: data,
         loadingProject: false,
-        activeScoId: defaultSco,
-        centerTab: 'player',
+        activeScoId: targetSco,
+        centerTab: restored?.centerTab ?? 'player',
+        leftTab: restored?.leftTab ?? s.leftTab,
+        rightTab: restored?.rightTab ?? s.rightTab,
+        bottomTab: restored?.bottomTab ?? s.bottomTab,
+        bottomOpen: restored ? restored.bottomOpen : s.bottomOpen,
         openTabs: [],
         activeCodePath: null,
         textDrafts: {},
@@ -576,12 +694,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         timelinePlayheadSec: 0,
         timelinePlaying: false,
       }));
+      persistActiveSessionFromState(get());
     } catch (e) {
       set({ loadingProject: false, notice: { type: 'error', text: (e as Error).message } });
     }
   },
 
   closeProject: () => {
+    clearStudioSession();
     set({
       activeProject: null,
       openTabs: [],
@@ -613,15 +733,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     get().fetchProjects();
   },
 
-  setActiveProjectPayload: (payload) =>
+  setActiveProjectPayload: (payload) => {
     set((s) => ({
       activeProject: payload,
       openTabs: s.openTabs.map((t) =>
         t.content === t.savedContent ? { ...t, stale: true } : t
       ),
-    })),
+    }));
+    scheduleVaultSnapshotSync(payload.project);
+  },
 
-  resetWorkspaceAfterMutation: (payload, opts) =>
+  resetWorkspaceAfterMutation: (payload, opts) => {
     set((s) => {
       const fileSet = new Set(payload.files.filter((f) => !f.isDirectory).map((f) => f.relPath));
       const nextTabs = opts?.clearTabs
@@ -661,7 +783,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         playerKey: s.playerKey + 1,
         visualKey: s.visualKey + 1,
       };
-    }),
+    });
+    scheduleVaultSnapshotSync(payload.project);
+  },
 
   openFileInCodeEditor: async (projectId, relPath) => {
     const existing = get().openTabs.find((t) => t.relPath === relPath);
@@ -1150,8 +1274,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
   },
 
-  setActiveScoId: (activeScoId) =>
-    set((s) => ({ activeScoId, playerKey: s.playerKey + 1, visualKey: s.visualKey + 1 })),
+  setActiveScoId: (activeScoId) => {
+    set((s) => ({ activeScoId, playerKey: s.playerKey + 1, visualKey: s.visualKey + 1 }));
+    persistActiveSessionFromState(get());
+  },
   setPlayerPlaying: (playerPlaying) => set({ playerPlaying }),
   reloadPlayer: () =>
     set((s) => ({ playerKey: s.playerKey + 1, visualKey: s.visualKey + 1, playerPlaying: true })),
@@ -1770,6 +1896,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
     if (get().activeProject?.project.id !== projId || hasPendingEdits(get())) {
       return { ok: false, savedCount, error: 'Dự án đã thay đổi trong lúc lưu. Hãy kiểm tra và lưu lại.' };
+    }
+    const latestProject = get().activeProject?.project;
+    if (savedCount > 0 && latestProject) {
+      scheduleVaultSnapshotSync(latestProject);
     }
     return { ok: true, savedCount };
   },

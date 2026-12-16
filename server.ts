@@ -1,6 +1,7 @@
 import {
   treeBytes,
   safeSnapshotPath,
+  recoverOrphanedWorkspaces,
   recoverSnapshotIndex,
   restoreSnapshotSafely,
   assertStorageQuota,
@@ -99,7 +100,7 @@ const TMP_UPLOADS_DIR = path.join(os.tmpdir(), 'scorm-studio-uploads');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(WORKSPACES_ROOT, { recursive: true });
 fs.mkdirSync(TMP_UPLOADS_DIR, { recursive: true });
-cleanupTempStorage(WORKSPACES_ROOT, TMP_UPLOADS_DIR);
+cleanupTempStorage(WORKSPACES_ROOT, TMP_UPLOADS_DIR, 2 * 60 * 60 * 1000);
 
 const db = new StudioDatabase(path.join(DATA_DIR, 'scorm-studio.sqlite'));
 
@@ -473,8 +474,10 @@ function loadFullProjectPayload(projectId: string) {
 }
 
 async function startServer() {
+  recoverOrphanedWorkspaces(db, WORKSPACES_ROOT, indexWorkspaceToDb);
   recoverSnapshotIndex(db, WORKSPACES_ROOT);
   await ensureSeedFixtures(db, WORKSPACES_ROOT);
+  db.checkpoint('TRUNCATE');
 
   const app = express();
   app.use(express.json({ limit: '25mb' }));
@@ -582,6 +585,8 @@ async function startServer() {
       }
       assertUploadFitsQuota(uploaded.size);
       const originalFileName = uploaded.originalFileName || 'package.zip';
+      const preferredProjectId =
+        typeof req.body?.preferredProjectId === 'string' ? req.body.preferredProjectId : undefined;
       const zipBuffer = await fs.promises.readFile(uploaded.filePath);
       const result = await importScormZipBuffer({
         db,
@@ -589,7 +594,9 @@ async function startServer() {
         zipBuffer,
         originalFileName,
         sourceType: 'zip',
+        preferredProjectId,
       });
+      db.checkpoint('TRUNCATE');
       res.json({ project: result.project, vendor: result.vendor });
     } catch (e) {
       console.error('[import-zip error]', e);
@@ -694,6 +701,7 @@ async function startServer() {
           snapDir,
           new Date().toISOString()
         );
+      db.checkpoint('TRUNCATE');
       res.json({ project: indexed.project });
     } catch (e) {
       res.status(500).json({ error: (e as Error).message });
@@ -805,6 +813,7 @@ async function startServer() {
       if (projectDir.startsWith(rootDir + path.sep) && fs.existsSync(projectDir)) {
         fs.rmSync(projectDir, { recursive: true, force: true });
       }
+      db.checkpoint('TRUNCATE');
       res.json({ ok: true });
     } catch (e) {
       res.status(500).json({ error: (e as Error).message });
@@ -2446,6 +2455,7 @@ async function startServer() {
     if (logs && logs.length > 0) {
       db.appendRuntimeLogs(req.params.id, logs);
     }
+    db.checkpoint('PASSIVE');
     res.json({ ok: true });
   });
 
@@ -3903,10 +3913,14 @@ async function startServer() {
     res.status(404).json({ error: `Không tìm thấy API: ${req.method} ${req.originalUrl}` });
   });
 
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const distIndexPath = path.join(distDir, 'index.html');
+  const hasBuiltDist = fs.existsSync(distIndexPath);
   const isProd =
-    process.env.NODE_ENV === 'production' ||
-    Boolean(process.env.K_SERVICE) ||
-    process.env.npm_lifecycle_event === 'start';
+    process.env.NODE_ENV !== 'development' &&
+    (hasBuiltDist ||
+      process.env.NODE_ENV === 'production' ||
+      process.env.npm_lifecycle_event === 'start');
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -3916,10 +3930,13 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (!fs.existsSync(distIndexPath)) {
+        res.status(503).send('Ứng dụng đang khởi tạo bản dựng giao diện...');
+        return;
+      }
+      res.sendFile(distIndexPath);
     });
   }
 
@@ -3958,6 +3975,22 @@ async function startServer() {
     console.log(`SCORM STUDIO PRO server running on http://localhost:${port}`);
   });
   server.requestTimeout = 30 * 60 * 1000;
+
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
+    setTimeout(() => {
+      db.close();
+      process.exit(0);
+    }, 3000).unref();
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 }
 
 startServer();

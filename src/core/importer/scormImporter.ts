@@ -86,8 +86,9 @@ export async function importScormZipBuffer(params: {
   zipBuffer: Buffer;
   originalFileName: string;
   sourceType?: 'zip' | 'fixture';
+  preferredProjectId?: string;
 }): Promise<{ project: ProjectSummary; manifest: ParsedManifest | null; vendor: VendorDetectionResult }> {
-  const { db, workspacesRoot, zipBuffer, originalFileName, sourceType = 'zip' } = params;
+  const { db, workspacesRoot, zipBuffer, originalFileName, sourceType = 'zip', preferredProjectId } = params;
 
   const zip = await JSZip.loadAsync(zipBuffer);
   const entryMetas: ZipEntryMeta[] = [];
@@ -114,7 +115,16 @@ export async function importScormZipBuffer(params: {
     throw new Error(`Security rejection during ZIP scan: ${msg}`);
   }
 
-  const projectId = `prj-${crypto.randomUUID().slice(0, 8)}`;
+  const sanitizedPreferred =
+    preferredProjectId && /^prj-[a-f0-9]{8}$/i.test(preferredProjectId.trim())
+      ? preferredProjectId.trim().toLowerCase()
+      : null;
+  const projectId =
+    sanitizedPreferred &&
+    !db.getProjectRow(sanitizedPreferred) &&
+    !fs.existsSync(path.resolve(workspacesRoot, sanitizedPreferred))
+      ? sanitizedPreferred
+      : `prj-${crypto.randomUUID().slice(0, 8)}`;
   const projectRoot = path.resolve(workspacesRoot, projectId);
   const contentDir = path.join(projectRoot, 'content');
   const backupDir = path.join(projectRoot, 'backups');
@@ -311,11 +321,12 @@ export function indexWorkspaceToDb(params: {
 
   const scos = parsedManifest ? flattenScos(parsedManifest.organizations) : [];
   const scormVersion = parsedManifest?.scormVersion ?? (manifestCandidates.length ? 'Unknown' : fileEntries.some((f) => ['.html', '.htm'].includes(f.ext)) ? 'HTML5' : 'Unknown');
-  const courseTitle = parsedManifest?.metadata.title || name;
+  const courseTitle = parsedManifest?.metadata.title || name.trim() || projectId;
+  const effectiveName = name.trim() || courseTitle;
 
   const project: ProjectSummary = {
     id: projectId,
-    name,
+    name: effectiveName,
     courseTitle,
     description: parsedManifest?.metadata.description ?? '',
     scormVersion,
@@ -603,6 +614,7 @@ export function indexWorkspaceToDb(params: {
     fileContents: textContents,
   });
   db.saveValidationReport(validationReport);
+  db.checkpoint('PASSIVE');
 
   return {
     project: db.getProjectRow(projectId) ?? project,

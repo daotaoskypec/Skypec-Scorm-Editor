@@ -44,11 +44,24 @@ export function assertStorageQuota(
   }
 }
 
-export function cleanupTempStorage(workspacesRoot: string, tmpUploadsDir?: string): number {
+export function cleanupTempStorage(
+  workspacesRoot: string,
+  tmpUploadsDir?: string,
+  maxTempAgeMs = 0
+): number {
   let freed = 0;
+  const cutoffMs = maxTempAgeMs > 0 ? Date.now() - maxTempAgeMs : Number.POSITIVE_INFINITY;
   if (tmpUploadsDir && fs.existsSync(tmpUploadsDir)) {
     for (const name of fs.readdirSync(tmpUploadsDir)) {
       const full = path.join(tmpUploadsDir, name);
+      if (maxTempAgeMs > 0) {
+        try {
+          const st = fs.statSync(full);
+          if (st.mtimeMs >= cutoffMs) continue;
+        } catch {
+          continue;
+        }
+      }
       freed += treeBytes(full);
       fs.rmSync(full, { recursive: true, force: true });
     }
@@ -94,6 +107,49 @@ export function restoreSnapshotSafely(snapshot: string, workspace: string, reind
     }
     fs.rmSync(old,{recursive:true,force:true});
   } finally { fs.rmSync(staged,{recursive:true,force:true}); }
+}
+
+export function recoverOrphanedWorkspaces(
+  db: StudioDatabase,
+  workspacesRoot: string,
+  indexFn: (params: {
+    db: StudioDatabase;
+    projectId: string;
+    name: string;
+    workspacePath: string;
+    backupZipPath: string;
+    sourceType: 'zip' | 'folder' | 'fixture';
+  }) => unknown
+): number {
+  if (!fs.existsSync(workspacesRoot)) return 0;
+  let recovered = 0;
+  const knownIds = new Set(db.listProjects().map((p) => p.id));
+  for (const item of fs.readdirSync(workspacesRoot, { withFileTypes: true })) {
+    if (!item.isDirectory() || !/^prj-[a-z0-9-]+$/i.test(item.name)) continue;
+    if (knownIds.has(item.name)) continue;
+    const projDir = path.join(workspacesRoot, item.name);
+    const contentDir = path.join(projDir, 'content');
+    if (!fs.existsSync(contentDir)) continue;
+    try {
+      if (fs.lstatSync(projDir).isSymbolicLink() || fs.lstatSync(contentDir).isSymbolicLink()) continue;
+      const entries = fs.readdirSync(contentDir, { recursive: true, withFileTypes: true });
+      if (entries.some((e) => e.isSymbolicLink())) continue;
+      if (!entries.some((e) => e.isFile() && /^(imsmanifest\.xml|.*\.html?)$/i.test(e.name))) continue;
+      const backupZipPath = path.join(projDir, 'backups', 'original_backup.zip');
+      indexFn({
+        db,
+        projectId: item.name,
+        name: '',
+        workspacePath: contentDir,
+        backupZipPath: fs.existsSync(backupZipPath) ? backupZipPath : '',
+        sourceType: 'zip',
+      });
+      recovered += 1;
+    } catch (error) {
+      console.warn('Không thể khôi phục workspace dự án:', item.name, error);
+    }
+  }
+  return recovered;
 }
 
 // Older reindexes removed version rows via ON DELETE CASCADE. Reattach only

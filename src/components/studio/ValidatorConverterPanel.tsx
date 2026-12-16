@@ -14,6 +14,7 @@ import {
 import { useStudioStore } from '../../store/useStudioStore.ts';
 import type { ConverterCompatibilityReport, ValidationReport } from '../../shared/types.ts';
 import { fetchJson } from '../../shared/apiClient.ts';
+import { scheduleVaultSnapshotSync } from '../../core/session/browserProjectVault.ts';
 
 export const ValidatorConverterPanel: React.FC = () => {
   const {
@@ -218,6 +219,8 @@ export const ValidatorConverterPanel: React.FC = () => {
         text: `Đã tạo bản sao chuyển đổi sang ${targetVersion}. Đang mở dự án mới...`,
       });
       await openProject(data.convertedProject.id);
+      const converted = useStudioStore.getState().activeProject?.project;
+      if (converted) scheduleVaultSnapshotSync(converted, 200);
     } catch (e) {
       setNotice({ type: 'error', text: (e as Error).message });
     } finally {

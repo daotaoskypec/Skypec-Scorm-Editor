@@ -14,6 +14,8 @@ import { t } from '../../shared/locales.ts';
 import type { ProjectSummary, VendorDetectionResult } from '../../shared/types.ts';
 import { ConfirmDialog } from '../common/Modals.tsx';
 import { fetchJson, parseJsonResponse, uploadFileSmart } from '../../shared/apiClient.ts';
+import { removeProjectFromVault, saveProjectToVault } from '../../core/session/browserProjectVault.ts';
+import { clearStudioSession, loadStudioSession } from '../../core/session/sessionPersistence.ts';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -56,8 +58,18 @@ export const DashboardView: React.FC<{
         '/api/projects/import-zip',
         file
       );
+      await saveProjectToVault({
+        projectId: data.project.id,
+        name: data.project.name,
+        courseTitle: data.project.courseTitle,
+        scormVersion: data.project.scormVersion,
+        sourceType: data.project.sourceType,
+        sizeBytes: file.size,
+        updatedAt: data.project.updatedAt || new Date().toISOString(),
+        zipBlob: file,
+      });
       await fetchProjects();
-      setNotice({ type: 'success', text: `Đã nhập gói "${data.project.courseTitle}" an toàn.` });
+      setNotice({ type: 'success', text: `Đã nhập gói "${data.project.courseTitle}" và sao lưu an toàn.` });
       await openProject(data.project.id);
     } catch (e) {
       setNotice({ type: 'error', text: (e as Error).message });
@@ -71,6 +83,10 @@ export const DashboardView: React.FC<{
     setDeleting(true);
     try {
       await fetchJson(`/api/projects/${deleteTarget.id}`, { method: 'DELETE' }, 'Không thể xóa dự án');
+      await removeProjectFromVault(deleteTarget.id);
+      if (loadStudioSession()?.projectId === deleteTarget.id) {
+        clearStudioSession();
+      }
       await fetchProjects();
       setNotice({ type: 'success', text: `Đã xóa dự án "${deleteTarget.courseTitle}".` });
       setDeleteTarget(null);
