@@ -29,7 +29,7 @@ import {
   Type,
   Underline,
 } from 'lucide-react';
-import { isVisualDraftDirty, useStudioStore } from '../../store/useStudioStore.ts';
+import { type EditorView, isVisualDraftDirty, useStudioStore } from '../../store/useStudioStore.ts';
 import { t } from '../../shared/locales.ts';
 import { Scorm12Engine } from '../../core/runtime/scorm12/Scorm12Engine.ts';
 import { Scorm2004Engine } from '../../core/runtime/scorm2004/Scorm2004Engine.ts';
@@ -38,6 +38,15 @@ import { flattenScos } from '../../core/manifest/manifestParser.ts';
 import { fetchJson, parseJsonResponse, uploadFileSmart } from '../../shared/apiClient.ts';
 import { isCroppableRasterImagePath, resolveWorkspaceImagePath } from '../../core/media/imageCropMath.ts';
 import { ImageCropModal } from './ImageCropModal.tsx';
+
+// Keep a stable CSS viewport inside the iframe when the editor panels resize.
+const editorFrames = {
+  auto: null,
+  '16:9': { width: 1280, height: 720 },
+  '4:3': { width: 1024, height: 768 },
+  tablet: { width: 768, height: 640 },
+  mobile: { width: 390, height: 680 },
+};
 
 export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> = ({
   visualMode = false,
@@ -55,6 +64,8 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     setPlayerPlaying,
     reloadPlayer,
     bumpPlayerKey,
+    editorView,
+    setEditorView,
     viewportSize,
     setViewportSize,
     setRuntimeValues,
@@ -90,6 +101,19 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
     setRightTab,
     setNotice,
   } = useStudioStore();
+
+  const frame = visualMode ? editorFrames[editorView] : null;
+  const viewportRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !frame) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      viewport.style.setProperty('--slide-scale', String(Math.min(width / frame.width, height / frame.height)));
+    });
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [frame]);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -518,8 +542,9 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
       }&k=${iframeKey}`
     : null;
 
-  const frameWidthClass =
-    viewportSize === 'mobile'
+  const frameWidthClass = visualMode
+    ? (frame ? 'shrink-0' : 'w-full h-full')
+    : viewportSize === 'mobile'
       ? 'w-[390px] h-[680px]'
       : viewportSize === 'tablet'
       ? 'w-[768px] h-[640px]'
@@ -804,255 +829,255 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
       }
     >
       {/* Player / Visual Toolbar */}
-      <div className="stage-tools px-3 py-2 bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-1.5">
-          {!visualMode && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setPlayerPlaying(true);
-                  reloadPlayer();
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
-              >
-                <Play className="w-4 h-4" />
-                <span>{t(language, 'play')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={reloadPlayer}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>{t(language, 'reload')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPlayerPlaying(false)}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
-              >
-                <Square className="w-4 h-4" />
-                <span>{t(language, 'stop')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => startNewAttempt(proj.id)}
-                className="px-2.5 py-1 rounded bg-[#EECD2B] text-[#173549] font-semibold hover:bg-[#DFBE1D] cursor-pointer"
-              >
-                {t(language, 'newAttempt')}
-              </button>
-            </>
-          )}
+      <div className="flex shrink-0 items-center bg-[var(--skypec-canvas)] border-b border-[var(--skypec-border)] text-xs">
+        <div className="stage-tools flex min-w-0 flex-1 items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            {!visualMode && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlayerPlaying(true);
+                    reloadPlayer();
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#006C99] text-white font-semibold cursor-pointer"
+                >
+                  <Play className="w-4 h-4" />
+                  <span>{t(language, 'play')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={reloadPlayer}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>{t(language, 'reload')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlayerPlaying(false)}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded border border-[var(--skypec-border)] hover:bg-black/5 cursor-pointer"
+                >
+                  <Square className="w-4 h-4" />
+                  <span>{t(language, 'stop')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startNewAttempt(proj.id)}
+                  className="px-2.5 py-1 rounded bg-[#EECD2B] text-[#173549] font-semibold hover:bg-[#DFBE1D] cursor-pointer"
+                >
+                  {t(language, 'newAttempt')}
+                </button>
+              </>
+            )}
 
-          {visualMode && (
-            <div className="flex flex-wrap items-center gap-2">
-              <div
-                className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]"
-                role="group"
-                aria-label="Chế độ tương tác trực quan"
-              >
+            {visualMode && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]"
+                  role="group"
+                  aria-label="Chế độ tương tác trực quan"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={visualInteractionMode === 'select'}
+                    onClick={() => setVisualInteractionMode('select')}
+                    title="Nhấp vào phần tử trên slide để chọn & chỉnh sửa"
+                    className={`inline-flex items-center gap-1 px-3 py-2 rounded text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                      visualInteractionMode === 'select'
+                        ? 'bg-[#006C99] text-white'
+                        : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                    }`}
+                  >
+                    <MousePointerClick className="w-4 h-4 shrink-0" />
+                    <span>Chọn sửa</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={visualInteractionMode === 'transform'}
+                    onClick={() => setVisualInteractionMode('transform')}
+                    title="Kéo thả trực tiếp để di chuyển vị trí và kéo góc để chỉnh kích thước phần tử"
+                    className={`inline-flex items-center gap-1 px-3 py-2 rounded text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                      visualInteractionMode === 'transform'
+                        ? 'bg-[#006C99] text-white'
+                        : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                    }`}
+                  >
+                    <Move className="w-4 h-4 shrink-0" />
+                    <span>Di chuyển / Đổi cỡ</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={visualInteractionMode === 'navigate'}
+                    onClick={() => setVisualInteractionMode('navigate')}
+                    title="Tạm tắt chọn sửa để bấm nút, mở mục lục hoặc làm bài trực tiếp trong slide"
+                    className={`inline-flex items-center gap-1 px-3 py-2 rounded text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                      visualInteractionMode === 'navigate'
+                        ? 'bg-[#EECD2B] text-[#173549] font-semibold'
+                        : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                    }`}
+                  >
+                    <Hand className="w-4 h-4 shrink-0" />
+                    <span>Chuyển slide</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (isVisualDraftDirty(visualDraft)) {
+                        const saved = await commitVisualDraft({ silent: true });
+                        if (!saved.ok) return;
+                      }
+                      setVisualSelection(null);
+                      iframeRef.current?.contentWindow?.postMessage(
+                        { type: 'SCORM_VISUAL_NAV_SLIDE', direction: 'prev' },
+                        '*'
+                      );
+                    }}
+                    title="Chuyển về slide trước"
+                    className="inline-flex items-center gap-0.5 px-3 py-2 rounded text-[13px] whitespace-nowrap hover:bg-black/5 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4 shrink-0" />
+                    <span>Slide trước</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (isVisualDraftDirty(visualDraft)) {
+                        const saved = await commitVisualDraft({ silent: true });
+                        if (!saved.ok) return;
+                      }
+                      setVisualSelection(null);
+                      iframeRef.current?.contentWindow?.postMessage(
+                        { type: 'SCORM_VISUAL_NAV_SLIDE', direction: 'next' },
+                        '*'
+                      );
+                    }}
+                    title="Chuyển sang slide tiếp theo"
+                    className="inline-flex items-center gap-0.5 px-3 py-2 rounded text-[13px] font-medium text-[#006C99] whitespace-nowrap hover:bg-[#006C99]/10 cursor-pointer"
+                  >
+                    <span>Slide tiếp</span>
+                    <ChevronRight className="w-4 h-4 shrink-0" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]">
+                  <button
+                    type="button"
+                    disabled={!visualDraft}
+                    title="In đậm (Bold)"
+                    aria-label="In đậm"
+                    aria-pressed={visualDraft?.fontWeight === '700'}
+                    onClick={() =>
+                      updateVisualDraft({
+                        fontWeight: visualDraft?.fontWeight === '700' ? 'normal' : '700',
+                      })
+                    }
+                    className={`p-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      visualDraft?.fontWeight === '700'
+                        ? 'bg-[#006C99] text-white'
+                        : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                    }`}
+                  >
+                    <Bold className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!visualDraft}
+                    title="In nghiêng (Italic)"
+                    aria-label="In nghiêng"
+                    aria-pressed={visualDraft?.fontStyle === 'italic'}
+                    onClick={() =>
+                      updateVisualDraft({
+                        fontStyle: visualDraft?.fontStyle === 'italic' ? 'normal' : 'italic',
+                      })
+                    }
+                    className={`p-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      visualDraft?.fontStyle === 'italic'
+                        ? 'bg-[#006C99] text-white'
+                        : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                    }`}
+                  >
+                    <Italic className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!visualDraft}
+                    title="Gạch chân (Underline)"
+                    aria-label="Gạch chân"
+                    aria-pressed={visualDraft?.textDecoration === 'underline'}
+                    onClick={() =>
+                      updateVisualDraft({
+                        textDecoration: visualDraft?.textDecoration === 'underline' ? 'none' : 'underline',
+                      })
+                    }
+                    className={`p-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      visualDraft?.textDecoration === 'underline'
+                        ? 'bg-[#006C99] text-white'
+                        : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                    }`}
+                  >
+                    <Underline className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {visualSelection && visualDraft && visualFilePath ? (
+                  <button
+                    type="button"
+                    disabled={savingVisual}
+                    onClick={async () => {
+                      setSavingVisual(true);
+                      try {
+                        await commitVisualDraft();
+                      } finally {
+                        setSavingVisual(false);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-semibold cursor-pointer disabled:opacity-50 ${
+                      isVisualDraftDirty(visualDraft)
+                        ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
+                        : 'bg-[#006C99] hover:bg-[#00587D] text-white'
+                    }`}
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{savingVisual ? 'Đang lưu...' : isVisualDraftDirty(visualDraft) ? 'Lưu đối tượng*' : 'Lưu đối tượng'}</span>
+                  </button>
+                ) : (
+                  <span className="font-medium text-[#006C99] truncate max-w-[260px]" title={currentSlideContext?.slideTitle || ''}>
+                    {currentSlideContext
+                      ? `Slide: ${currentSlideContext.slideTitle} (${currentSlideContext.mediaItems.length} media)`
+                      : 'Nhấp phần tử để sửa · Hoặc chọn "Chuyển slide"'}
+                  </span>
+                )}
+
                 <button
                   type="button"
-                  aria-pressed={visualInteractionMode === 'select'}
-                  onClick={() => setVisualInteractionMode('select')}
-                  title="Nhấp vào phần tử trên slide để chọn & chỉnh sửa"
-                  className={`inline-flex items-center gap-1 px-3 py-2 rounded text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                    visualInteractionMode === 'select'
-                      ? 'bg-[#006C99] text-white'
-                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
+                  onClick={() => {
+                    if (bottomOpen && bottomTab === 'timeline') {
+                      setBottomOpen(false);
+                    } else {
+                      setBottomTab('timeline');
+                    }
+                  }}
+                  title="Mở / Ẩn thanh Dòng thời gian bên dưới (ActivePresenter)"
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium whitespace-nowrap cursor-pointer ${
+                    bottomOpen && bottomTab === 'timeline'
+                      ? 'bg-[#006C99] text-white border-[#006C99]'
+                      : 'border-[var(--skypec-border)] hover:bg-black/5 text-[var(--skypec-ink)]'
                   }`}
                 >
-                  <MousePointerClick className="w-4 h-4 shrink-0" />
-                  <span>Chọn sửa</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={visualInteractionMode === 'transform'}
-                  onClick={() => setVisualInteractionMode('transform')}
-                  title="Kéo thả trực tiếp để di chuyển vị trí và kéo góc để chỉnh kích thước phần tử"
-                  className={`inline-flex items-center gap-1 px-3 py-2 rounded text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                    visualInteractionMode === 'transform'
-                      ? 'bg-[#006C99] text-white'
-                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
-                  }`}
-                >
-                  <Move className="w-4 h-4 shrink-0" />
-                  <span>Di chuyển / Đổi cỡ</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={visualInteractionMode === 'navigate'}
-                  onClick={() => setVisualInteractionMode('navigate')}
-                  title="Tạm tắt chọn sửa để bấm nút, mở mục lục hoặc làm bài trực tiếp trong slide"
-                  className={`inline-flex items-center gap-1 px-3 py-2 rounded text-[13px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                    visualInteractionMode === 'navigate'
-                      ? 'bg-[#EECD2B] text-[#173549] font-semibold'
-                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
-                  }`}
-                >
-                  <Hand className="w-4 h-4 shrink-0" />
-                  <span>Chuyển slide</span>
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Dòng thời gian</span>
                 </button>
               </div>
+            )}
+          </div>
 
-              <div className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (isVisualDraftDirty(visualDraft)) {
-                      const saved = await commitVisualDraft({ silent: true });
-                      if (!saved.ok) return;
-                    }
-                    setVisualSelection(null);
-                    iframeRef.current?.contentWindow?.postMessage(
-                      { type: 'SCORM_VISUAL_NAV_SLIDE', direction: 'prev' },
-                      '*'
-                    );
-                  }}
-                  title="Chuyển về slide trước"
-                  className="inline-flex items-center gap-0.5 px-3 py-2 rounded text-[13px] whitespace-nowrap hover:bg-black/5 cursor-pointer"
-                >
-                  <ChevronLeft className="w-4 h-4 shrink-0" />
-                  <span>Slide trước</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (isVisualDraftDirty(visualDraft)) {
-                      const saved = await commitVisualDraft({ silent: true });
-                      if (!saved.ok) return;
-                    }
-                    setVisualSelection(null);
-                    iframeRef.current?.contentWindow?.postMessage(
-                      { type: 'SCORM_VISUAL_NAV_SLIDE', direction: 'next' },
-                      '*'
-                    );
-                  }}
-                  title="Chuyển sang slide tiếp theo"
-                  className="inline-flex items-center gap-0.5 px-3 py-2 rounded text-[13px] font-medium text-[#006C99] whitespace-nowrap hover:bg-[#006C99]/10 cursor-pointer"
-                >
-                  <span>Slide tiếp</span>
-                  <ChevronRight className="w-4 h-4 shrink-0" />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5 bg-[var(--skypec-surface)]">
-                <button
-                  type="button"
-                  disabled={!visualDraft}
-                  title="In đậm (Bold)"
-                  aria-label="In đậm"
-                  aria-pressed={visualDraft?.fontWeight === '700'}
-                  onClick={() =>
-                    updateVisualDraft({
-                      fontWeight: visualDraft?.fontWeight === '700' ? 'normal' : '700',
-                    })
-                  }
-                  className={`p-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    visualDraft?.fontWeight === '700'
-                      ? 'bg-[#006C99] text-white'
-                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
-                  }`}
-                >
-                  <Bold className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  disabled={!visualDraft}
-                  title="In nghiêng (Italic)"
-                  aria-label="In nghiêng"
-                  aria-pressed={visualDraft?.fontStyle === 'italic'}
-                  onClick={() =>
-                    updateVisualDraft({
-                      fontStyle: visualDraft?.fontStyle === 'italic' ? 'normal' : 'italic',
-                    })
-                  }
-                  className={`p-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    visualDraft?.fontStyle === 'italic'
-                      ? 'bg-[#006C99] text-white'
-                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
-                  }`}
-                >
-                  <Italic className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  disabled={!visualDraft}
-                  title="Gạch chân (Underline)"
-                  aria-label="Gạch chân"
-                  aria-pressed={visualDraft?.textDecoration === 'underline'}
-                  onClick={() =>
-                    updateVisualDraft({
-                      textDecoration: visualDraft?.textDecoration === 'underline' ? 'none' : 'underline',
-                    })
-                  }
-                  className={`p-1.5 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    visualDraft?.textDecoration === 'underline'
-                      ? 'bg-[#006C99] text-white'
-                      : 'text-[var(--skypec-ink)] hover:bg-black/5'
-                  }`}
-                >
-                  <Underline className="w-4 h-4" />
-                </button>
-              </div>
-
-              {visualSelection && visualDraft && visualFilePath ? (
-                <button
-                  type="button"
-                  disabled={savingVisual}
-                  onClick={async () => {
-                    setSavingVisual(true);
-                    try {
-                      await commitVisualDraft();
-                    } finally {
-                      setSavingVisual(false);
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-semibold cursor-pointer disabled:opacity-50 ${
-                    isVisualDraftDirty(visualDraft)
-                      ? 'bg-[#EECD2B] hover:bg-[#DFBE1D] text-[#173549]'
-                      : 'bg-[#006C99] hover:bg-[#00587D] text-white'
-                  }`}
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{savingVisual ? 'Đang lưu...' : isVisualDraftDirty(visualDraft) ? 'Lưu đối tượng*' : 'Lưu đối tượng'}</span>
-                </button>
-              ) : (
-                <span className="font-medium text-[#006C99] truncate max-w-[260px]" title={currentSlideContext?.slideTitle || ''}>
-                  {currentSlideContext
-                    ? `Slide: ${currentSlideContext.slideTitle} (${currentSlideContext.mediaItems.length} media)`
-                    : 'Nhấp phần tử để sửa · Hoặc chọn "Chuyển slide"'}
-                </span>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (bottomOpen && bottomTab === 'timeline') {
-                    setBottomOpen(false);
-                  } else {
-                    setBottomTab('timeline');
-                  }
-                }}
-                title="Mở / Ẩn thanh Dòng thời gian bên dưới (ActivePresenter)"
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium whitespace-nowrap cursor-pointer ${
-                  bottomOpen && bottomTab === 'timeline'
-                    ? 'bg-[#006C99] text-white border-[#006C99]'
-                    : 'border-[var(--skypec-border)] hover:bg-black/5 text-[var(--skypec-ink)]'
-                }`}
-              >
-                <Clock className="w-3.5 h-3.5" />
-                <span>Dòng thời gian</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* SCO Selector & Viewport Sizes */}
-        <div className="flex items-center gap-2">
+          {/* SCO selector */}
           {scos.length > 0 && (
-            <div className="flex items-center gap-1">
+            <div className="stage-sco flex items-center gap-1">
               <button
                 type="button"
                 aria-label="SCO trước"
@@ -1083,33 +1108,54 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
               </button>
             </div>
           )}
-
-          <div className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5">
-            <button
-              type="button"
-              aria-label={t(language, 'desktop')}
-              onClick={() => setViewportSize('desktop')}
-              className={`p-1 rounded cursor-pointer ${viewportSize === 'desktop' ? 'bg-[#006C99] text-white' : ''}`}
-            >
-              <Monitor className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              aria-label={t(language, 'tablet')}
-              onClick={() => setViewportSize('tablet')}
-              className={`p-1 rounded cursor-pointer ${viewportSize === 'tablet' ? 'bg-[#006C99] text-white' : ''}`}
-            >
-              <Tablet className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              aria-label={t(language, 'mobile')}
-              onClick={() => setViewportSize('mobile')}
-              className={`p-1 rounded cursor-pointer ${viewportSize === 'mobile' ? 'bg-[#006C99] text-white' : ''}`}
-            >
-              <Smartphone className="w-4 h-4" />
-            </button>
-          </div>
+        </div>
+        {/* Keep the view controls outside the scrolling tools on narrow screens. */}
+        <div className="flex shrink-0 items-center gap-1.5 pr-2">
+          {visualMode ? (
+            <label className="flex items-center gap-1.5 text-[var(--skypec-ink-muted)]">
+              <span className="hidden min-[1150px]:inline">{language === 'vi' ? 'Khung xem' : 'Preview'}</span>
+              <select
+                aria-label={language === 'vi' ? 'Tỷ lệ khung xem' : 'Preview size'}
+                title={language === 'vi' ? 'Tỷ lệ khung xem khi chỉnh sửa' : 'Editor preview size'}
+                value={editorView}
+                onChange={e => setEditorView(e.target.value as EditorView)}
+                className="h-7 rounded border border-[var(--skypec-border)] bg-[var(--skypec-surface)] px-1 text-[var(--skypec-ink)] text-xs font-medium"
+              >
+                <option value="auto">{language === 'vi' ? 'Tự động' : 'Auto'}</option>
+                <option value="16:9">16:9</option>
+                <option value="4:3">4:3</option>
+                <option value="tablet">{t(language, 'tablet')}</option>
+                <option value="mobile">{t(language, 'mobile')}</option>
+              </select>
+            </label>
+          ) : (
+            <div className="flex items-center gap-1 border border-[var(--skypec-border)] rounded p-0.5">
+              <button
+                type="button"
+                aria-label={t(language, 'desktop')}
+                onClick={() => setViewportSize('desktop')}
+                className={`p-1 rounded cursor-pointer ${viewportSize === 'desktop' ? 'bg-[#006C99] text-white' : ''}`}
+              >
+                <Monitor className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label={t(language, 'tablet')}
+                onClick={() => setViewportSize('tablet')}
+                className={`p-1 rounded cursor-pointer ${viewportSize === 'tablet' ? 'bg-[#006C99] text-white' : ''}`}
+              >
+                <Tablet className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label={t(language, 'mobile')}
+                onClick={() => setViewportSize('mobile')}
+                className={`p-1 rounded cursor-pointer ${viewportSize === 'mobile' ? 'bg-[#006C99] text-white' : ''}`}
+              >
+                <Smartphone className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -1296,7 +1342,12 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
       )}
 
       {/* Isolated Sandbox Iframe Viewport */}
-      <div className="flex-1 overflow-auto p-3 flex items-center justify-center bg-[#E8EEF1] dark:bg-[#0B151D]">
+      <div
+        ref={viewportRef}
+        className={`flex-1 min-h-0 flex items-center justify-center bg-[#E8EEF1] dark:bg-[#0B151D] ${
+          visualMode ? 'overflow-clip p-1.5' : 'overflow-auto p-3'
+        }`}
+      >
         {!playerPlaying && !visualMode ? (
           <div className="text-center space-y-2 text-sm text-[var(--skypec-ink-muted)]">
             <p>Trình chạy thử đã dừng.</p>
@@ -1329,7 +1380,10 @@ export const PlayerStage: React.FC<{ visualMode?: boolean; hidden?: boolean }> =
               iframeRef.current?.contentWindow?.postMessage({ type: 'SCORM_SLIDE_CONTEXT_REQUEST' }, '*');
             }}
             sandbox="allow-scripts allow-same-origin allow-forms"
-            className={`${frameWidthClass} bg-white border border-[var(--skypec-border)] rounded shadow-sm transition-all`}
+            style={frame ? { ...frame, transform: 'scale(var(--slide-scale, 1))' } : undefined}
+            className={`${frameWidthClass} bg-white rounded shadow-sm ${
+              visualMode ? 'border-0 ring-1 ring-[var(--skypec-border)]' : 'border border-[var(--skypec-border)] transition-all'
+            }`}
           />
         ) : (
           <div className="text-sm text-[var(--skypec-ink-muted)]">

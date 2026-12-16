@@ -35,6 +35,7 @@ export type CenterTab =
   | 'quiz'
   | 'validate_export';
 
+export type EditorView = 'auto' | '16:9' | '4:3' | 'tablet' | 'mobile';
 export type LeftTab = 'explorer' | 'outline' | 'text' | 'media' | 'quiz';
 export type RightTab = 'properties' | 'slide_media' | 'simulator' | 'versions' | 'ai';
 export type BottomTab = 'timeline' | 'runtime' | 'problems' | 'console';
@@ -221,6 +222,8 @@ interface StudioState {
   playerKey: number;
   visualKey: number;
   playerPlaying: boolean;
+  editorView: EditorView;
+  setEditorView: (view: EditorView) => void;
   viewportSize: 'desktop' | 'tablet' | 'mobile';
   runtimeValues: Record<string, string>;
   runtimeLogs: RuntimeLogEntry[];
@@ -408,6 +411,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   playerKey: 1,
   visualKey: 1,
   playerPlaying: true,
+  editorView: 'auto',
+  setEditorView: (editorView) => set({ editorView }),
   viewportSize: 'desktop',
   runtimeValues: {},
   runtimeLogs: [],
@@ -461,7 +466,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
     const enterVisualPatch =
       nextTab === 'visual' && s.centerTab !== 'visual' && s.bottomTab === 'runtime'
-        ? { bottomTab: 'timeline' as BottomTab, bottomOpen: true }
+        ? { bottomTab: 'timeline' as BottomTab, bottomOpen: false }
         : nextTab !== 'visual'
         ? { timelinePlaying: false }
         : {};
@@ -490,7 +495,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
   setRightTab: (rightTab) => set({ rightTab }),
   setBottomTab: (bottomTab) => set({ bottomTab, bottomOpen: true }),
-  setBottomOpen: (bottomOpen) => set({ bottomOpen }),
+  setBottomOpen: (bottomOpen) => set(bottomOpen ? { bottomOpen } : { bottomOpen, timelinePlaying: false }),
 
   fetchProjects: async () => {
     set({ loadingProjects: true });

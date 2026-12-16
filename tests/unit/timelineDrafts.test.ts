@@ -59,3 +59,30 @@ test('timeline undo, slide switching and retry keep all unsaved timings', async 
   assert.deepEqual(posted, [2.5, 1.8, 1.8]);
   assert.equal(hasPendingEdits(state()), false);
 });
+
+test('visual editing starts with more slide space and keeps the player viewport independent', t => {
+  const initial = state();
+  t.after(() => useStudioStore.setState(initial, true));
+  useStudioStore.setState({ activeProject: project, centerTab: 'player', bottomTab: 'runtime', bottomOpen: true });
+  state().setViewportSize('mobile');
+  state().setCenterTab('visual');
+  assert.equal(state().bottomTab, 'timeline');
+  assert.equal(state().bottomOpen, false);
+  assert.equal(state().editorView, 'auto');
+
+  state().setTimelineContext(slide('slide:1'));
+  move(1.5);
+  state().setBottomTab('timeline');
+  state().setEditorView('16:9');
+  state().setCenterTab('player');
+  assert.equal(state().viewportSize, 'mobile');
+  state().setCenterTab('visual');
+  assert.equal(state().editorView, '16:9');
+  assert.equal(state().bottomOpen, true);
+
+  state().setTimelinePlaying(true);
+  state().setBottomOpen(false);
+  assert.equal(state().timelinePlaying, false);
+  assert.equal(state().timelineDraft?.tracks[0].startSec, 1.5);
+  assert.equal(hasPendingEdits(state()), true);
+});

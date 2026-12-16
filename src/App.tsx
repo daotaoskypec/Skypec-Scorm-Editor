@@ -50,7 +50,7 @@ export default function App() {
   const [leftPreference, setLeftPreference] = useState<boolean>();
   const [rightPreference, setRightPreference] = useState<boolean>();
   const compact = width < 1000;
-  const leftOpen = leftPreference ?? (width >= (centerTab === 'visual' ? 1450 : 1200));
+  const leftOpen = leftPreference ?? (width >= (centerTab === 'visual' ? 1700 : 1200));
   const rightOpen = rightPreference ?? !compact;
   const toggleRight = (open: boolean) => {
     setRightPreference(open);

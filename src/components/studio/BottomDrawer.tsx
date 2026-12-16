@@ -8,6 +8,7 @@ export const BottomDrawer: React.FC = () => {
   const {
     language,
     activeProject,
+    centerTab,
     bottomTab,
     setBottomTab,
     bottomOpen,
@@ -21,14 +22,16 @@ export const BottomDrawer: React.FC = () => {
   } = useStudioStore();
 
   const [logFilter, setLogFilter] = useState('');
-  const [timelineHeight, setTimelineHeight] = useState(() => Math.min(270, Math.max(190, Math.round(window.innerHeight * 0.28))));
+  const [timelineHeight, setTimelineHeight] = useState<number>();
+  const defaultHeight = centerTab === 'visual' ? 'clamp(160px, 22dvh, 230px)' : 'clamp(190px, 28dvh, 270px)';
+  const drawerRef = useRef<HTMLDivElement>(null);
   const resizeDragRef = useRef<{ startY: number; startH: number } | null>(null);
 
   useEffect(() => {
     const onMove = (ev: PointerEvent) => {
       const drag = resizeDragRef.current;
       if (!drag) return;
-      const nextH = Math.max(180, Math.min(460, drag.startH + (drag.startY - ev.clientY)));
+      const nextH = Math.max(148, Math.min(460, window.innerHeight * 0.46, drag.startH + (drag.startY - ev.clientY)));
       setTimelineHeight(Math.round(nextH));
     };
     const onUp = () => {
@@ -36,9 +39,11 @@ export const BottomDrawer: React.FC = () => {
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
   }, []);
 
@@ -91,10 +96,14 @@ export const BottomDrawer: React.FC = () => {
           role="separator"
           aria-orientation="horizontal"
           aria-label="Kéo để thay đổi chiều cao Dòng thời gian"
+          title={language === 'vi' ? 'Kéo để chỉnh chiều cao, nhấp đúp để đặt lại' : 'Drag to resize, double-click to reset'}
           onPointerDown={(ev) => {
-            resizeDragRef.current = { startY: ev.clientY, startH: timelineHeight };
+            if (!drawerRef.current) return;
+            ev.currentTarget.setPointerCapture(ev.pointerId);
+            resizeDragRef.current = { startY: ev.clientY, startH: drawerRef.current.offsetHeight };
           }}
-          className="h-1.5 w-full cursor-ns-resize hover:bg-[#006C99]/30 transition-colors shrink-0"
+          onDoubleClick={() => setTimelineHeight(undefined)}
+          className="h-1.5 w-full touch-none cursor-ns-resize hover:bg-[#006C99]/30 transition-colors shrink-0"
         />
       )}
 
@@ -104,7 +113,8 @@ export const BottomDrawer: React.FC = () => {
           <button
             type="button"
             data-testid="bottom-tab-timeline"
-            onClick={() => setBottomTab('timeline')}
+            aria-expanded={bottomTab === 'timeline' && bottomOpen}
+            onClick={() => bottomTab === 'timeline' && bottomOpen ? setBottomOpen(false) : setBottomTab('timeline')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded font-medium whitespace-nowrap cursor-pointer ${
               bottomTab === 'timeline' ? 'bg-[#006C99] text-white' : 'text-[var(--skypec-ink-muted)] hover:text-[var(--skypec-ink)]'
             }`}
@@ -183,7 +193,8 @@ export const BottomDrawer: React.FC = () => {
 
       {bottomOpen && (
         <div
-          style={{ height: bottomTab === 'timeline' ? `min(${timelineHeight}px, 46dvh)` : 'min(190px, 34dvh)' }}
+          ref={drawerRef}
+          style={{ height: bottomTab === 'timeline' ? timelineHeight ?? defaultHeight : 'min(190px, 34dvh)', maxHeight: '46dvh' }}
           className={`bg-[var(--skypec-canvas)] text-xs ${
             bottomTab === 'timeline' ? 'overflow-hidden' : 'overflow-y-auto font-mono'
           }`}

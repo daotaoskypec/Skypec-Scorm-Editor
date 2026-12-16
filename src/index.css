@@ -91,9 +91,9 @@
   background: var(--skypec-blue-soft);
   color: var(--skypec-blue);
 }
+.stage-insert, .timeline-tools, .timeline-fields { flex-shrink: 0; }
 .stage-tools, .timeline-tools, .timeline-fields {
   flex-wrap: nowrap;
-  flex-shrink: 0;
   overflow-x: auto;
   white-space: nowrap;
   scrollbar-width: thin;
@@ -107,7 +107,8 @@
 .stage-tools button, .stage-tools select { padding: 5px 7px; }
 .stage-tools button { font-size: 12px; }
 .stage-tools button:has(> svg:only-child) { padding: 4px; }
-.stage-tools [aria-label="Chọn SCO"] { max-width: 150px; }
+.stage-tools > .stage-sco { flex-shrink: 1; }
+.stage-sco select { min-width: 92px; max-width: 150px; }
 @media (max-width: 1499px) {
   .stage-tools :is(button[title="Chuyển về slide trước"],button[title="Chuyển sang slide tiếp theo"]) span,
   .stage-tools .truncate[title], .stage-insert > div > span:first-child { display: none; }
